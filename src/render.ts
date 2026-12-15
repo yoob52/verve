@@ -85,6 +85,8 @@ ${hljsLight}
 @media (prefers-color-scheme:dark){${hljsDark}}
 .hljs{background:transparent}`;
 
+export const FAVICON_URL = "/assets/verve.svg";
+
 export function page(opts: { title: string; body: string; css?: string; head?: string; noindex?: boolean }): string {
   return `<!doctype html>
 <html lang="zh-CN">
@@ -94,6 +96,7 @@ export function page(opts: { title: string; body: string; css?: string; head?: s
 ${opts.noindex === false ? "" : '<meta name="robots" content="noindex,nofollow">'}
 <meta name="referrer" content="no-referrer">
 <title>${escapeHtml(opts.title)}</title>
+<link rel="icon" type="image/svg+xml" href="${FAVICON_URL}">
 <style>${opts.css ?? BASE_CSS}</style>
 ${opts.head ?? ""}
 </head>

@@ -36,7 +36,8 @@
     "verve-mcp": "dist/mcp-stdio.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "assets"
   ],
   "engines": {
     "node": ">=20"

@@ -12,6 +12,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
+COPY assets/verve.svg ./assets/verve.svg
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME ["/data"]

@@ -1,4 +1,4 @@
-# 见山 / Verve
+# <img src="assets/verve.png" width="40" alt=""> 见山 / Verve
 
 开门见山，点开即见内容。自托管的 AI 内容分享服务：把 AI 生成的 Markdown、HTML、图片、PDF 等内容挂到你自己的域名上，生成一个随机长链接 `https://<你的域名>/share/<24 位随机 ID>`，并提供 MCP，让本地 Agent 生成内容后直接发布。
 
