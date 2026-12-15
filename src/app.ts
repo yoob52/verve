@@ -229,6 +229,7 @@ export function createApp(config: Config, store: ShareStore) {
       }
       const disposition = meta.kind === "file" ? "attachment" : "inline";
       res.setHeader("Content-Disposition", `${disposition}; filename*=UTF-8''${encodedName}`);
+      res.setHeader("ETag", `W/"${meta.size}-${Date.parse(meta.updatedAt)}"`);
       res.type(meta.mime).send(content);
     } catch (err) {
       next(err);
