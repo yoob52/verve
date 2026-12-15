@@ -129,6 +129,10 @@ describe("api", () => {
     expect(res.body.filename).toBe("报告.txt");
   });
 
+  it("rejects oversized multipart fields", async () => {
+    await request(app).post("/api/shares").set(auth).field("title", "x".repeat(70 * 1024)).attach("file", Buffer.from("x"), "a.txt").expect(400);
+  });
+
   it("sanitizes filenames", async () => {
     const res = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "../../etc/passwd.txt" }).expect(201);
     expect(res.body.filename).toBe("passwd.txt");

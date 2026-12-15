@@ -63,7 +63,7 @@ export function createApp(config: Config, store: ShareStore) {
     next();
   };
 
-  const upload = multer({ storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: config.maxUploadBytes, files: 1 } });
+  const upload = multer({ storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: config.maxUploadBytes, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 } });
   const jsonBody = express.json({ limit: Math.ceil(config.maxUploadBytes * 1.4) + 1024 });
 
   app.get("/healthz", (_req, res) => {
