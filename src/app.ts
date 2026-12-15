@@ -30,6 +30,8 @@ export function createApp(config: Config, store: ShareStore) {
   const tokenDigests = config.apiTokens.map(digest);
   const contentOrigin = new URL(config.contentUrl).origin;
   const rawUrl = (id: string) => `${config.contentUrl}/share/${id}/raw`;
+  // Pages embed raw content same-origin (relative) unless a separate content domain is configured.
+  const embedUrl = (id: string) => (isolated ? rawUrl(id) : `/share/${id}/raw`);
 
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -196,7 +198,7 @@ export function createApp(config: Config, store: ShareStore) {
       );
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       res.setHeader("Cache-Control", "private, no-cache");
-      res.type("html").send(renderShare(meta, content, rawUrl(meta.id), config.htmlAllowScripts));
+      res.type("html").send(renderShare(meta, content, embedUrl(meta.id), config.htmlAllowScripts));
     } catch (err) {
       next(err);
     }

@@ -88,6 +88,7 @@ describe("api", () => {
     expect(page.text).toMatch(/<iframe[^>]+sandbox="allow-scripts[^"]*"/);
     expect(page.text).not.toContain("allow-same-origin");
     expect(page.text).not.toContain("document.cookie");
+    expect(page.text).toContain(`src="/share/${res.body.id}/raw"`);
 
     const raw = await request(app).get(`/share/${res.body.id}/raw`).expect(200);
     const csp = raw.headers["content-security-policy"];
