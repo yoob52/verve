@@ -1,0 +1,48 @@
+services:
+  verve:
+    build: .
+    image: verve:latest
+    restart: unless-stopped
+    environment:
+      VERVE_API_TOKEN: ${VERVE_API_TOKEN:?set VERVE_API_TOKEN in .env}
+      VERVE_PUBLIC_URL: https://${VERVE_DOMAIN:?set VERVE_DOMAIN in .env}
+      VERVE_CONTENT_URL: ${VERVE_CONTENT_DOMAIN:+https://${VERVE_CONTENT_DOMAIN}}
+      VERVE_MAX_UPLOAD_MB: ${VERVE_MAX_UPLOAD_MB:-20}
+      VERVE_HTML_ALLOW_SCRIPTS: ${VERVE_HTML_ALLOW_SCRIPTS:-true}
+    volumes:
+      - verve-data:/data
+    # Container hardening: unprivileged user, read-only filesystem, no Linux capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 200
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - verve
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      VERVE_DOMAIN: ${VERVE_DOMAIN}
+      VERVE_CONTENT_DOMAIN: ${VERVE_CONTENT_DOMAIN:-}
+      VERVE_MAX_UPLOAD_MB: ${VERVE_MAX_UPLOAD_MB:-20}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  verve-data:
+  caddy-data:
+  caddy-config:

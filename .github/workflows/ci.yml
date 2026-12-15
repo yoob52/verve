@@ -1,0 +1,37 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t verve:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name verve -p 3000:3000 -e VERVE_API_TOKEN=ci-token-0123456789abcdef verve:ci
+          for i in $(seq 1 20); do curl -fsS http://localhost:3000/healthz && break; sleep 1; done
+          url=$(curl -fsS -H 'Authorization: Bearer ci-token-0123456789abcdef' -H 'Content-Type: application/json' \
+            -d '{"content":"# CI","filename":"ci.md"}' http://localhost:3000/api/shares | jq -r .url)
+          curl -fsS "$url" | grep -q '<h1>CI</h1>'
+      - name: Validate compose and Caddyfile
+        run: |
+          VERVE_DOMAIN=share.example.com VERVE_API_TOKEN=x docker compose config -q
+          docker run --rm -e VERVE_DOMAIN=share.example.com -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile
+          docker run --rm -e VERVE_DOMAIN=share.example.com -e VERVE_CONTENT_DOMAIN=uc.example.com -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine caddy validate --config /etc/caddy/Caddyfile

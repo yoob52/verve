@@ -1,0 +1,44 @@
+{
+  "name": "verve",
+  "version": "0.1.0",
+  "description": "见山 / Verve — self-hosted AI content sharing with MCP upload",
+  "main": "dist/server.js",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p .",
+    "start": "node dist/server.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p .",
+    "prepare": "tsc -p ."
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "highlight.js": "^11.13.0",
+    "markdown-it": "^14.3.4",
+    "multer": "^2.5.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/markdown-it": "^14.2.0",
+    "@types/multer": "^2.3.0",
+    "@types/node": "^20.19.43",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.16",
+    "typescript": "5.9",
+    "vitest": "^3.2.7"
+  },
+  "type": "module",
+  "bin": {
+    "verve-mcp": "dist/mcp-stdio.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  }
+}
