@@ -95,7 +95,17 @@ describe("api", () => {
     expect(csp).toMatch(/^sandbox allow-scripts/);
     expect(csp).not.toContain("allow-same-origin");
     expect(csp).not.toContain("allow-top-navigation");
+    expect(csp).not.toContain("allow-forms");
+    expect(csp).not.toContain("allow-popups-to-escape-sandbox");
+    expect(page.text).not.toContain("allow-popups-to-escape-sandbox");
+    expect(page.text).toContain('allow="fullscreen"');
+    expect(raw.headers["permissions-policy"]).toContain("camera=()");
+    expect(raw.headers["permissions-policy"]).toContain("clipboard-write=()");
     expect(raw.headers["x-content-type-options"]).toBe("nosniff");
+
+    const top = await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "document").expect(302);
+    expect(top.headers.location).toBe(`/share/${res.body.id}`);
+    await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "iframe").expect(200);
   });
 
   it("can disable scripts in HTML", async () => {

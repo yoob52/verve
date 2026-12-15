@@ -127,7 +127,7 @@ export function renderShare(meta: ShareMeta, content: Buffer, rawUrl: string, ht
     case "html":
       return page({
         title,
-        body: `<iframe class="full" src="${raw}" title="${escapeHtml(title)}" sandbox="${htmlSandbox(htmlAllowScripts)}" referrerpolicy="no-referrer" allow="fullscreen; clipboard-write"></iframe>`,
+        body: `<iframe class="full" src="${raw}" title="${escapeHtml(title)}" sandbox="${htmlSandbox(htmlAllowScripts)}" referrerpolicy="no-referrer" allow="fullscreen"></iframe>`,
       });
     case "pdf":
       return page({
@@ -156,9 +156,12 @@ export function renderShare(meta: ShareMeta, content: Buffer, rawUrl: string, ht
   }
 }
 
-/** Sandbox tokens for user HTML. Never includes allow-same-origin or allow-top-navigation. */
+/**
+ * Sandbox tokens for user HTML. Never includes allow-same-origin, allow-top-navigation,
+ * allow-forms or allow-popups-to-escape-sandbox: popups inherit the same sandbox.
+ */
 export function htmlSandbox(allowScripts: boolean): string {
-  const tokens = ["allow-popups", "allow-popups-to-escape-sandbox", "allow-modals", "allow-downloads"];
+  const tokens = ["allow-popups", "allow-modals", "allow-downloads"];
   if (allowScripts) tokens.unshift("allow-scripts");
   return tokens.join(" ");
 }
