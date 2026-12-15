@@ -1,0 +1,273 @@
+import express, { type NextFunction, type Request, type Response } from "express";
+import multer from "multer";
+import { timingSafeEqual, createHash } from "node:crypto";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Config } from "./config.js";
+import { isExpired, type ShareMeta, type ShareStore } from "./store.js";
+import { isShareId } from "./ids.js";
+import { createMcpServer, shareView } from "./mcp.js";
+import { BadRequest, TooLarge, parseUpload } from "./upload.js";
+import { htmlSandbox, notFoundPage, renderShare } from "./render.js";
+import { ADMIN_JS, adminPage, homePage } from "./admin.js";
+
+const VIEW_CSP_BASE = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function hostOf(url: string): string {
+  return new URL(url).host.toLowerCase();
+}
+
+function digest(s: string): Buffer {
+  return createHash("sha256").update(s).digest();
+}
+
+export function createApp(config: Config, store: ShareStore) {
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", true);
+
+  const isolated = hostOf(config.contentUrl) !== hostOf(config.publicUrl);
+  const contentHost = hostOf(config.contentUrl);
+  const tokenDigests = config.apiTokens.map(digest);
+  const contentOrigin = new URL(config.contentUrl).origin;
+  const rawUrl = (id: string) => `${config.contentUrl}/share/${id}/raw`;
+  // Pages embed raw content same-origin (relative) unless a separate content domain is configured.
+  const embedUrl = (id: string) => (isolated ? rawUrl(id) : `/share/${id}/raw`);
+
+  app.use((req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    next();
+  });
+
+  // With a separate content domain, that domain only serves raw share content.
+  if (isolated) {
+    app.use((req, res, next) => {
+      const host = (req.headers.host ?? "").toLowerCase();
+      if (host === contentHost && !/^\/share\/[A-Za-z0-9]{24}\/raw$/.test(req.path) && req.path !== "/healthz") {
+        res.status(404).type("text/plain").send("not found");
+        return;
+      }
+      next();
+    });
+  }
+
+  const requireToken = (req: Request, res: Response, next: NextFunction) => {
+    const header = req.headers.authorization ?? "";
+    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    const d = digest(token);
+    if (!token || !tokenDigests.some((t) => timingSafeEqual(t, d))) {
+      res.status(401).json({ error: "unauthorized" });
+      return;
+    }
+    next();
+  };
+
+  const upload = multer({ storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: config.maxUploadBytes, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 } });
+  const jsonBody = express.json({ limit: Math.ceil(config.maxUploadBytes * 1.4) + 1024 });
+
+  app.get("/healthz", (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get("/", (_req, res) => {
+    res.setHeader("Content-Security-Policy", VIEW_CSP_BASE);
+    res.type("html").send(homePage());
+  });
+
+  app.get("/admin", (_req, res) => {
+    res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+    res.type("html").send(adminPage());
+  });
+
+  app.get("/assets/admin.js", (_req, res) => {
+    res.type("application/javascript").setHeader("Cache-Control", "no-cache");
+    res.send(ADMIN_JS);
+  });
+
+  // ---- API ----
+  const api = express.Router();
+  api.use(requireToken);
+
+  api.post("/shares", upload.single("file"), jsonBody, async (req, res, next) => {
+    try {
+      const input = parseUpload(req, { requireFilename: true });
+      if (input.data.length > config.maxUploadBytes) throw new TooLarge("content too large");
+      const meta = await store.create(input);
+      res.status(201).json(shareView(meta, config));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get("/shares", async (req, res, next) => {
+    try {
+      const limit = Math.min(Number(req.query.limit ?? 100) || 100, 1000);
+      const offset = Math.max(Number(req.query.offset ?? 0) || 0, 0);
+      const all = await store.list();
+      res.json({ total: all.length, shares: all.slice(offset, offset + limit).map((m) => shareView(m, config)) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.get("/shares/:id", async (req, res) => {
+    const meta = await store.get(req.params.id);
+    if (!meta) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    res.json(shareView(meta, config));
+  });
+
+  api.put("/shares/:id", upload.single("file"), jsonBody, async (req, res, next) => {
+    try {
+      const current = await store.get(req.params.id);
+      if (!current) {
+        res.status(404).json({ error: "not found" });
+        return;
+      }
+      const input = parseUpload(req, { requireFilename: false, fallbackFilename: current.filename });
+      if (input.data.length > config.maxUploadBytes) throw new TooLarge("content too large");
+      const meta = await store.update(current.id, input);
+      res.json(shareView(meta!, config));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.delete("/shares/:id", async (req, res) => {
+    const deleted = isShareId(req.params.id) && (await store.delete(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: "not found" });
+      return;
+    }
+    res.json({ deleted: true, id: req.params.id });
+  });
+
+  app.use("/api", api);
+
+  // ---- Remote MCP (Streamable HTTP, stateless) ----
+  app.post("/mcp", requireToken, jsonBody, async (req, res) => {
+    const server = createMcpServer(store, config);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      console.error("mcp error", err);
+      if (!res.headersSent) {
+        res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "internal error" }, id: null });
+      }
+    }
+  });
+  app.all("/mcp", (_req, res) => {
+    res.status(405).setHeader("Allow", "POST").json({ jsonrpc: "2.0", error: { code: -32000, message: "method not allowed" }, id: null });
+  });
+
+  // ---- Public share pages ----
+  const loadShare = async (id: string): Promise<ShareMeta | null> => {
+    const meta = await store.get(id);
+    if (!meta) return null;
+    if (isExpired(meta)) {
+      await store.delete(id);
+      return null;
+    }
+    return meta;
+  };
+
+  const sendNotFound = (res: Response) => {
+    res.status(404).setHeader("Content-Security-Policy", VIEW_CSP_BASE);
+    res.type("html").send(notFoundPage());
+  };
+
+  app.get("/share/:id", async (req, res, next) => {
+    try {
+      const meta = await loadShare(req.params.id);
+      if (!meta) return sendNotFound(res);
+      const content = ["markdown", "text"].includes(meta.kind) ? await store.readContent(meta.id) : Buffer.alloc(0);
+      const frameSrc = isolated ? contentOrigin : "'self'";
+      const imgSrc = isolated ? `'self' ${contentOrigin}` : "'self'";
+      res.setHeader(
+        "Content-Security-Policy",
+        `${VIEW_CSP_BASE}; img-src ${imgSrc} https: data:; frame-src ${frameSrc}`,
+      );
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      res.setHeader("Cache-Control", "private, no-cache");
+      res.type("html").send(renderShare(meta, content, embedUrl(meta.id), config.htmlAllowScripts));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get("/share/:id/raw", async (req, res, next) => {
+    try {
+      const meta = await loadShare(req.params.id);
+      if (!meta) {
+        res.status(404).type("text/plain").send("not found");
+        return;
+      }
+      const host = (req.headers.host ?? "").toLowerCase();
+      if (isolated && host !== contentHost && (meta.kind === "html" || meta.kind === "svg")) {
+        res.redirect(302, rawUrl(meta.id));
+        return;
+      }
+      const content = await store.readContent(meta.id);
+      res.setHeader("X-Robots-Tag", "noindex, nofollow");
+      res.setHeader("Cache-Control", "private, no-cache");
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      const encodedName = encodeURIComponent(meta.filename);
+      if (meta.kind === "html") {
+        // Opaque origin: scripts in uploaded HTML can never read Verve's cookies, storage or API.
+        res.setHeader("Content-Security-Policy", `sandbox ${htmlSandbox(config.htmlAllowScripts)}`);
+      } else if (meta.kind === "svg") {
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:");
+      } else if (meta.kind !== "pdf") {
+        res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
+      }
+      const disposition = meta.kind === "file" ? "attachment" : "inline";
+      res.setHeader("Content-Disposition", `${disposition}; filename*=UTF-8''${encodedName}`);
+      res.setHeader("ETag", `W/"${meta.size}-${Date.parse(meta.updatedAt)}"`);
+      res.type(meta.mime).send(content);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.use((_req, res) => {
+    sendNotFound(res);
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof BadRequest) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    if (err instanceof TooLarge) {
+      res.status(413).json({ error: err.message });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ error: err.message });
+      return;
+    }
+    const e = err as { type?: string; status?: number };
+    if (e?.type === "entity.too.large") {
+      res.status(413).json({ error: "payload too large" });
+      return;
+    }
+    if (e?.type === "entity.parse.failed") {
+      res.status(400).json({ error: "invalid JSON" });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: "internal error" });
+  });
+
+  return app;
+}
+
