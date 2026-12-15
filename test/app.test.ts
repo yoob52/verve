@@ -104,7 +104,7 @@ describe("api", () => {
     expect(raw.headers["x-content-type-options"]).toBe("nosniff");
 
     const top = await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "document").expect(302);
-    expect(top.headers.location).toMatch(new RegExp(`/share/${res.body.id}$`));
+    expect(top.headers.location).toBe(`/share/${res.body.id}`);
     await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "iframe").expect(200);
   });
 
