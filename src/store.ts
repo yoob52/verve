@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { isShareId, newShareId } from "./ids.js";
 import { detectType, sanitizeFilename, type ShareKind } from "./types.js";
@@ -76,10 +77,11 @@ export class ShareStore {
 
   private async write(meta: ShareMeta, data: Buffer): Promise<void> {
     const dir = this.dir(meta.id);
-    await fs.writeFile(path.join(dir, CONTENT_FILE + ".tmp"), data);
-    await fs.rename(path.join(dir, CONTENT_FILE + ".tmp"), path.join(dir, CONTENT_FILE));
-    await fs.writeFile(path.join(dir, META_FILE + ".tmp"), JSON.stringify(meta, null, 2));
-    await fs.rename(path.join(dir, META_FILE + ".tmp"), path.join(dir, META_FILE));
+    const suffix = `.${randomBytes(6).toString("hex")}.tmp`;
+    await fs.writeFile(path.join(dir, CONTENT_FILE + suffix), data);
+    await fs.rename(path.join(dir, CONTENT_FILE + suffix), path.join(dir, CONTENT_FILE));
+    await fs.writeFile(path.join(dir, META_FILE + suffix), JSON.stringify(meta, null, 2));
+    await fs.rename(path.join(dir, META_FILE + suffix), path.join(dir, META_FILE));
   }
 
   async exists(id: string): Promise<boolean> {
