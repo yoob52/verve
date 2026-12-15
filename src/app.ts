@@ -20,6 +20,13 @@ function digest(s: string): Buffer {
   return createHash("sha256").update(s).digest();
 }
 
+/** Uploaded content gets no powerful browser features (camera, clipboard, payments, ...). */
+const RAW_PERMISSIONS_POLICY = [
+  "accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
+  "geolocation", "gyroscope", "hid", "magnetometer", "microphone", "midi", "payment", "publickey-credentials-get",
+  "screen-wake-lock", "serial", "usb", "xr-spatial-tracking",
+].map((feature) => `${feature}=()`).join(", ");
+
 export function createApp(config: Config, store: ShareStore) {
   const app = express();
   app.disable("x-powered-by");
@@ -220,6 +227,7 @@ export function createApp(config: Config, store: ShareStore) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       res.setHeader("Cache-Control", "private, no-cache");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Permissions-Policy", RAW_PERMISSIONS_POLICY);
       const encodedName = encodeURIComponent(meta.filename);
       if (meta.kind === "html") {
         // Opaque origin: scripts in uploaded HTML can never read Verve's cookies, storage or API.

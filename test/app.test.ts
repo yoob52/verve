@@ -95,6 +95,12 @@ describe("api", () => {
     expect(csp).toMatch(/^sandbox allow-scripts/);
     expect(csp).not.toContain("allow-same-origin");
     expect(csp).not.toContain("allow-top-navigation");
+    expect(csp).not.toContain("allow-forms");
+    expect(csp).not.toContain("allow-popups-to-escape-sandbox");
+    expect(page.text).not.toContain("allow-popups-to-escape-sandbox");
+    expect(page.text).toContain('allow="fullscreen"');
+    expect(raw.headers["permissions-policy"]).toContain("camera=()");
+    expect(raw.headers["permissions-policy"]).toContain("clipboard-write=()");
     expect(raw.headers["x-content-type-options"]).toBe("nosniff");
   });
 

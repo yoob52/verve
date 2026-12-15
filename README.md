@@ -58,7 +58,7 @@ sudo nginx -t && sudo systemctl reload nginx
 
 上传接口只接受持有 Token 的请求；即便如此，Verve 仍把所有上传内容视为不可信：
 
-1. **HTML 运行在不透明源（opaque origin）沙箱里**：`/share/<id>/raw` 返回 `Content-Security-Policy: sandbox allow-scripts ...`，外层 iframe 也带 `sandbox`，且**永不包含** `allow-same-origin` / `allow-top-navigation`。上传页面里的脚本无法读取 Verve 的 Cookie、localStorage（管理 Token 所在处）、无法调用 API、无法把外层页面跳转到钓鱼站。即使直接打开 raw 链接，沙箱同样生效。
+1. **HTML 运行在不透明源（opaque origin）沙箱里**：`/share/<id>/raw` 返回 `Content-Security-Policy: sandbox allow-scripts ...`，外层 iframe 也带 `sandbox`，且**永不包含** `allow-same-origin` / `allow-top-navigation` / `allow-forms` / `allow-popups-to-escape-sandbox`。上传页面里的脚本无法读取 Verve 的 Cookie、localStorage（管理 Token 所在处）、无法调用 API、无法把外层页面跳转到钓鱼站、无法提交表单；它打开的弹窗同样处于沙箱中。即使直接打开 raw 链接，沙箱同样生效。raw 响应还带 `Permissions-Policy`，禁用摄像头、麦克风、定位、剪贴板、支付、USB 等浏览器能力。上传内容只作为静态文件存储和返回，服务器端从不执行。
 2. **可选的独立内容域名（最强隔离，推荐）**：设置 `VERVE_CONTENT_DOMAIN=usercontent.example.com`（同样解析到服务器）后，HTML/SVG 只从该域名提供，主域名请求会被重定向；该域名上只开放 `/share/<id>/raw`，管理后台和 API 一律 404。思路与 GitHub 的 `githubusercontent.com` 相同。
 3. **Markdown 不渲染原始 HTML**：`<script>` 等标签被转义，`javascript:` 链接被丢弃；Markdown/文本/图片页面的 CSP 不允许任何脚本。
 4. **类型只看扩展名**，不信任客户端的 MIME；全站 `X-Content-Type-Options: nosniff`；SVG 以沙箱 + 禁脚本方式提供，页面中用 `<img>` 展示；未知类型强制 `Content-Disposition: attachment` 下载。
