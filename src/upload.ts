@@ -9,7 +9,7 @@ function parseExpires(value: unknown): number | null | undefined {
   if (value === null || value === "0" || value === 0 || value === "never") return null;
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) throw new BadRequest("expires_in must be a non-negative number of seconds");
-  return Math.floor(n) || null;
+  return n > 0 ? Math.ceil(n) : null;
 }
 
 /** Accepts multipart (`file` field) or JSON `{ content, filename, encoding?, title?, expires_in? }`. */

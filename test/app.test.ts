@@ -118,6 +118,11 @@ describe("api", () => {
     expect(rawBin.headers["content-disposition"]).toMatch(/^attachment/);
   });
 
+  it("keeps subsecond lifetimes as expiring", async () => {
+    const res = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_in: 0.5 }).expect(201);
+    expect(res.body.expires_at).toBeTruthy();
+  });
+
   it("sanitizes filenames", async () => {
     const res = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "../../etc/passwd.txt" }).expect(201);
     expect(res.body.filename).toBe("passwd.txt");
