@@ -1,0 +1,6 @@
+# Run Verve behind an existing host Nginx instead of the bundled Caddy:
+#   docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build verve
+services:
+  verve:
+    ports:
+      - "127.0.0.1:3000:3000"

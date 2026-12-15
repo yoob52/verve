@@ -24,18 +24,23 @@ docker compose up -d --build
 
 升级：`git pull && docker compose up -d --build`。数据在 `verve-data` 卷里，备份该卷即可。
 
-### 已有 Nginx / 其他反代
+### 用 Nginx 代替 Caddy
 
-只启动应用容器，让你的反代转发到 `127.0.0.1:3000`：
+只启动应用容器（同样的沙箱加固），端口只绑定到本机 `127.0.0.1:3000`，由宿主机 Nginx 反代：
 
 ```bash
-docker build -t verve .
-docker run -d --name verve --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 -v verve-data:/data \
-  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-  -e VERVE_API_TOKEN=<token> -e VERVE_PUBLIC_URL=https://share.example.com \
-  verve
+cp .env.example .env   # 填 VERVE_DOMAIN 和 VERVE_API_TOKEN
+docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build verve
 ```
+
+然后把 [`deploy/nginx.conf`](deploy/nginx.conf) 复制到 `/etc/nginx/conf.d/verve.conf`，替换域名，申请证书并重载：
+
+```bash
+sudo certbot certonly --nginx -d share.example.com
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+要点：转发 `Host` 和 `X-Forwarded-Proto` 头，`client_max_body_size` 大于 `VERVE_MAX_UPLOAD_MB`。用独立内容域名时，Nginx 里也要给该域名配证书并转发到同一个端口。其他反代同理。
 
 ### 配置项
 
