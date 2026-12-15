@@ -126,7 +126,9 @@ export class ShareStore {
   async purgeExpired(now = Date.now()): Promise<number> {
     let removed = 0;
     for (const meta of await this.list()) {
-      if (isExpired(meta, now)) {
+      if (!isExpired(meta, now)) continue;
+      const fresh = await this.get(meta.id);
+      if (fresh && isExpired(fresh, now)) {
         await this.delete(meta.id);
         removed++;
       }
