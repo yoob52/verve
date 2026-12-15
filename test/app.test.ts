@@ -123,6 +123,11 @@ describe("api", () => {
     expect(res.body.expires_at).toBeTruthy();
   });
 
+  it("keeps UTF-8 multipart filenames", async () => {
+    const res = await request(app).post("/api/shares").set(auth).attach("file", Buffer.from("x"), "报告.txt").expect(201);
+    expect(res.body.filename).toBe("报告.txt");
+  });
+
   it("sanitizes filenames", async () => {
     const res = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "../../etc/passwd.txt" }).expect(201);
     expect(res.body.filename).toBe("passwd.txt");
