@@ -102,6 +102,10 @@ describe("api", () => {
     expect(raw.headers["permissions-policy"]).toContain("camera=()");
     expect(raw.headers["permissions-policy"]).toContain("clipboard-write=()");
     expect(raw.headers["x-content-type-options"]).toBe("nosniff");
+
+    const top = await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "document").expect(302);
+    expect(top.headers.location).toMatch(new RegExp(`/share/${res.body.id}$`));
+    await request(app).get(`/share/${res.body.id}/raw`).set("Sec-Fetch-Dest", "iframe").expect(200);
   });
 
   it("can disable scripts in HTML", async () => {

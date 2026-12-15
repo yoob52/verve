@@ -22,7 +22,7 @@ function digest(s: string): Buffer {
 
 /** Uploaded content gets no powerful browser features (camera, clipboard, payments, ...). */
 const RAW_PERMISSIONS_POLICY = [
-  "accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
+  "accelerometer", "autoplay", "camera", "clipboard-read", "clipboard-write", "display-capture",
   "geolocation", "gyroscope", "hid", "magnetometer", "microphone", "midi", "payment", "publickey-credentials-get",
   "screen-wake-lock", "serial", "usb", "xr-spatial-tracking",
 ].map((feature) => `${feature}=()`).join(", ");
@@ -216,6 +216,13 @@ export function createApp(config: Config, store: ShareStore) {
       const meta = await loadShare(req.params.id);
       if (!meta) {
         res.status(404).type("text/plain").send("not found");
+        return;
+      }
+      res.setHeader("Vary", "Sec-Fetch-Dest");
+      // Uploaded HTML only ever runs inside the share page's sandboxed iframe: a top-level
+      // document can always navigate itself, so browsers opening /raw directly get the share page.
+      if (meta.kind === "html" && req.headers["sec-fetch-dest"] === "document") {
+        res.redirect(302, `${config.publicUrl}/share/${meta.id}`);
         return;
       }
       const host = (req.headers.host ?? "").toLowerCase();
