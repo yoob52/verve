@@ -2,9 +2,6 @@
 # VERVE_CONTENT_DOMAIN is optional: when set, user HTML is served from that separate domain.
 {$VERVE_DOMAIN} {$VERVE_CONTENT_DOMAIN:} {
 	encode zstd gzip
-	request_body {
-		max_size 64MB
-	}
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy verve:3000
 }

@@ -36,7 +36,6 @@ services:
     environment:
       VERVE_DOMAIN: ${VERVE_DOMAIN}
       VERVE_CONTENT_DOMAIN: ${VERVE_CONTENT_DOMAIN:-}
-      VERVE_MAX_UPLOAD_MB: ${VERVE_MAX_UPLOAD_MB:-20}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
