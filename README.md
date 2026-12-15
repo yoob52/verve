@@ -33,14 +33,15 @@ cp .env.example .env   # 填 VERVE_DOMAIN 和 VERVE_API_TOKEN
 docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build verve
 ```
 
-然后把 [`deploy/nginx.conf`](deploy/nginx.conf) 复制到 `/etc/nginx/conf.d/verve.conf`，替换域名，申请证书并重载：
+先申请证书（此时还不要放入 Verve 的配置，否则 Nginx 会因找不到证书文件而校验失败），再把 [`deploy/nginx.conf`](deploy/nginx.conf) 复制到 `/etc/nginx/conf.d/verve.conf`，替换域名并重载：
 
 ```bash
 sudo certbot certonly --nginx -d share.example.com
+sudo cp deploy/nginx.conf /etc/nginx/conf.d/verve.conf   # 然后把 share.example.com 改成你的域名
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-要点：转发 `Host` 和 `X-Forwarded-Proto` 头，`client_max_body_size` 大于 `VERVE_MAX_UPLOAD_MB`。用独立内容域名时，Nginx 里也要给该域名配证书并转发到同一个端口。其他反代同理。
+要点：转发 `Host` 和 `X-Forwarded-Proto` 头，`client_max_body_size` 至少为 `VERVE_MAX_UPLOAD_MB` 的 1.4 倍（MCP 以 base64 上传会膨胀约 37%）。用独立内容域名时，Nginx 里也要给该域名配证书并转发到同一个端口。其他反代同理。
 
 ### 配置项
 
