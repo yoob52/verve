@@ -66,18 +66,18 @@ export class UserStore {
 
   /** Returns the new user's token; it is not stored and can't be shown again. */
   create(name: string): Promise<{ user: User; token: string } | null> {
-    return this.mutate(() => {
-      if (this.users.some((x) => x.name === name)) return null;
+    return this.mutate((users) => {
+      if (users.some((x) => x.name === name)) return null;
       const token = newToken();
       const user = { name, createdAt: new Date().toISOString() };
-      this.users.push({ ...user, tokenHash: hashToken(token) });
+      users.push({ ...user, tokenHash: hashToken(token) });
       return { user, token };
     });
   }
 
   resetToken(name: string): Promise<string | null> {
-    return this.mutate(() => {
-      const u = this.users.find((x) => x.name === name);
+    return this.mutate((users) => {
+      const u = users.find((x) => x.name === name);
       if (!u) return null;
       const token = newToken();
       u.tokenHash = hashToken(token);
@@ -86,26 +86,23 @@ export class UserStore {
   }
 
   delete(name: string): Promise<boolean> {
-    return this.mutate(() => {
-      const before = this.users.length;
-      this.users = this.users.filter((x) => x.name !== name);
-      return this.users.length !== before;
+    return this.mutate((users) => {
+      const i = users.findIndex((x) => x.name === name);
+      if (i === -1) return false;
+      users.splice(i, 1);
+      return true;
     });
   }
 
-  /** Serializes changes and persists them atomically; on a failed write the change is rolled back. */
-  private mutate<T>(fn: () => T): Promise<T> {
+  /** Serializes changes; `fn` edits a copy that becomes visible only once it is saved atomically. */
+  private mutate<T>(fn: (users: StoredUser[]) => T): Promise<T> {
     const run = this.queue.then(async () => {
-      const snapshot = this.users.map((u) => ({ ...u }));
-      const out = fn();
-      try {
-        const tmp = `${this.file}.${randomBytes(6).toString("hex")}.tmp`;
-        await fs.writeFile(tmp, JSON.stringify(this.users, null, 2), { mode: 0o600 });
-        await fs.rename(tmp, this.file);
-      } catch (err) {
-        this.users = snapshot;
-        throw err;
-      }
+      const draft = this.users.map((u) => ({ ...u }));
+      const out = fn(draft);
+      const tmp = `${this.file}.${randomBytes(6).toString("hex")}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(draft, null, 2), { mode: 0o600 });
+      await fs.rename(tmp, this.file);
+      this.users = draft;
       return out;
     });
     this.queue = run.catch(() => undefined);
