@@ -21,6 +21,7 @@ export function parseExpiry(expiresIn: unknown, expiresAt: unknown, now = Date.n
     const n = Number(expiresIn);
     if (!Number.isFinite(n) || n < 0) throw new BadRequest("expires_in must be a non-negative number of seconds");
     if (n > MAX_LIFETIME_SECONDS) throw new BadRequest("expires_in must be at most 100 years");
+    if (n === 0) return null;
     return new Date(now + Math.ceil(n) * 1000).toISOString();
   }
   if (hasAt) {

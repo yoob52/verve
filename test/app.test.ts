@@ -206,6 +206,8 @@ describe("api", () => {
     await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: "tomorrow" }).expect(400);
     await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: at, expires_in: 60 }).expect(400);
     await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_in: 1e12 }).expect(400);
+    const zero = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_in: "0.0" }).expect(201);
+    expect(zero.body.expires_at).toBeNull();
   });
 
   it("changes expiry without touching content", async () => {
