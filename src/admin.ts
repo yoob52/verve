@@ -32,6 +32,11 @@ td.a{white-space:nowrap;text-align:right}
 .expiry{display:flex;gap:6px}.expiry>*{flex:1;min-width:0}
 td.n.soon{color:var(--danger)}
 tr.edit td{background:var(--surface)}
+.owner{font-family:var(--mono);font-size:11px;color:var(--text-muted);margin-left:6px}
+#who{font-size:13px;margin-right:10px}
+.tokenbox{margin-top:12px;padding:10px;border-radius:var(--radius);background:var(--surface);border:1px solid var(--border);font-size:13px}
+.tokenbox code{word-break:break-all}
+.tokenbox pre{margin:8px 0 0;font-family:var(--mono);font-size:12px;white-space:pre-wrap;word-break:break-all}
 .editbox{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.editbox .expiry{flex:1;min-width:260px}
 `;
 
@@ -53,11 +58,11 @@ export function adminPage(): string {
     css: undefined,
     head: `<style>${ADMIN_CSS}</style><script src="/assets/admin.js" defer></script>`,
     body: `<main class="wrap">
-<div class="top"><h1>见山 Verve</h1><button id="logout" class="btn ghost sm hidden">退出</button></div>
+<div class="top"><h1>见山 Verve</h1><div><span id="who" class="muted"></span><button id="logout" class="btn ghost sm hidden">退出</button></div></div>
 
 <section id="login" class="panel hidden">
   <h2>输入 API Token</h2>
-  <p class="muted" style="font-size:13px;margin:0">即部署时设置的 <code>VERVE_API_TOKEN</code>，只保存在本浏览器。</p>
+  <p class="muted" style="font-size:13px;margin:0">管理员用部署时设置的 <code>VERVE_API_TOKEN</code>，用户用管理员分配的 Token。只保存在本浏览器。</p>
   <label for="token">Token</label>
   <input id="token" type="password" autocomplete="current-password">
   <div class="actions"><button id="loginBtn" class="btn">进入</button><span id="loginMsg" class="muted"></span></div>
@@ -85,8 +90,17 @@ export function adminPage(): string {
   <div id="result" class="result"></div>
 </section>
 
+<section id="usersPanel" class="panel hidden">
+  <h2>用户 <span id="userCount" class="muted"></span></h2>
+  <p class="muted" style="font-size:13px;margin:0">用户用自己的 Token 配置 MCP 或登录后台，只能管理自己的分享，链接为 <code id="userPattern"></code>。</p>
+  <div class="actions"><input id="newUser" placeholder="用户名，如 user001" autocomplete="off" style="max-width:260px"><button id="addUser" class="btn">新建用户</button><span id="userMsg"></span></div>
+  <div id="tokenBox" class="tokenbox hidden"></div>
+  <table style="margin-top:12px"><thead><tr><th>用户名</th><th>分享数</th><th>创建</th><th></th></tr></thead><tbody id="users"></tbody></table>
+  <p id="noUsers" class="muted hidden" style="font-size:13px">还没有用户。</p>
+</section>
+
 <section class="panel">
-  <h2>我的分享 <span id="count" class="muted"></span></h2>
+  <h2><span id="listTitle">我的分享</span> <span id="count" class="muted"></span></h2>
   <table><thead><tr><th>标题</th><th>类型</th><th>大小</th><th>创建</th><th>过期</th><th></th></tr></thead><tbody id="list"></tbody></table>
   <p id="empty" class="muted hidden" style="font-size:13px">还没有分享。</p>
 </section>
@@ -100,6 +114,7 @@ const $ = (id) => document.getElementById(id);
 const KEY = "verve_token";
 let token = localStorage.getItem(KEY) || "";
 let tab = "file";
+let me = null;
 let picked = null;
 
 function show(el, on) { el.classList.toggle("hidden", !on); }
@@ -157,6 +172,8 @@ async function refresh() {
   show($("empty"), total === 0);
   for (const s of shares) {
     const open = el("a", { href: s.url, target: "_blank", rel: "noreferrer", textContent: s.title });
+    const titleCell = el("td", { className: "t" }, open);
+    if (me && me.admin && s.owner) titleCell.append(el("span", { className: "owner", textContent: "@" + s.owner }));
     const cp = el("button", { className: "btn ghost sm", textContent: "复制链接" });
     cp.onclick = () => copy(s.url, cp);
     const del = el("button", { className: "btn danger sm", textContent: "删除" });
@@ -164,10 +181,11 @@ async function refresh() {
       if (!confirm("删除「" + s.title + "」？链接将立即失效。")) return;
       await api("/shares/" + s.id, { method: "DELETE" });
       refresh();
+      if (me && me.admin && s.owner) refreshUsers();
     };
     const soon = s.expires_at && Date.parse(s.expires_at) - Date.now() < 86400000;
     const row = el("tr", {},
-      el("td", { className: "t" }, open),
+      titleCell,
       el("td", {}, el("span", { className: "kind", textContent: s.kind })),
       el("td", { className: "n", textContent: fmtSize(s.size) }),
       el("td", { className: "n", textContent: new Date(s.created_at).toLocaleDateString() }),
@@ -197,11 +215,65 @@ function editExpiry(row, s) {
   row.after(tr);
 }
 
+function showToken(name, tok) {
+  const box = $("tokenBox");
+  const cp = el("button", { className: "btn sm", textContent: "复制 Token" });
+  cp.onclick = () => copy(tok, cp);
+  const mcp = JSON.stringify({ mcpServers: { verve: { type: "http", url: location.origin + "/mcp", headers: { Authorization: "Bearer " + tok } } } }, null, 2);
+  const cpm = el("button", { className: "btn ghost sm", textContent: "复制 MCP 配置" });
+  cpm.onclick = () => copy(mcp, cpm);
+  const close = el("button", { className: "btn ghost sm", textContent: "我已保存" });
+  close.onclick = () => { box.replaceChildren(); show(box, false); };
+  box.replaceChildren(
+    el("div", {}, el("b", { textContent: name }), " 的 Token（只显示这一次，请立即保存）："),
+    el("div", { style: "margin:6px 0" }, el("code", { textContent: tok })),
+    el("div", {}, cp, " ", cpm, " ", close),
+    el("pre", { textContent: mcp }));
+  show(box, true);
+}
+
+function setUserMsg(text, err) { $("userMsg").textContent = text; $("userMsg").className = err ? "err" : "muted"; }
+
+async function refreshUsers() {
+  const { users } = await api("/users");
+  const tbody = $("users");
+  tbody.replaceChildren();
+  $("userCount").textContent = users.length ? "(" + users.length + ")" : "";
+  show($("noUsers"), users.length === 0);
+  for (const u of users) {
+    const reset = el("button", { className: "btn ghost sm", textContent: "重置 Token" });
+    reset.onclick = async () => {
+      if (!confirm("重置 " + u.name + " 的 Token？旧 Token 立即失效，需要更新 MCP 配置。")) return;
+      try { const r = await api("/users/" + encodeURIComponent(u.name) + "/token", { method: "POST" }); showToken(u.name, r.token); }
+      catch (e) { setUserMsg(e.message, true); }
+    };
+    const del = el("button", { className: "btn danger sm", textContent: "删除" });
+    del.onclick = async () => {
+      if (!confirm("删除用户 " + u.name + "？其 " + u.shares + " 个分享会一并删除，链接立即失效。")) return;
+      try { await api("/users/" + encodeURIComponent(u.name), { method: "DELETE" }); $("tokenBox").replaceChildren(); show($("tokenBox"), false); refreshUsers(); refresh(); }
+      catch (e) { setUserMsg(e.message, true); }
+    };
+    tbody.append(el("tr", {},
+      el("td", { className: "t" }, el("code", { textContent: u.name })),
+      el("td", { className: "n", textContent: String(u.shares) }),
+      el("td", { className: "n", textContent: new Date(u.created_at).toLocaleDateString() }),
+      el("td", { className: "a" }, reset, " ", del)));
+  }
+}
+
 async function enter() {
   try {
+    me = token ? await api("/me") : null;
+    if (!me) throw Object.assign(new Error(""), { status: 0 });
+    $("who").textContent = me.admin ? "管理员" : "用户 " + me.user;
+    $("listTitle").textContent = me.admin ? "全部分享" : "我的分享";
+    show($("usersPanel"), me.admin);
+    $("userPattern").textContent = location.origin + "/<用户名>/share/<id>";
+    if (me.admin) await refreshUsers();
     await refresh();
     show($("login"), false); show($("main"), true); show($("logout"), true);
   } catch (e) {
+    me = null; $("who").textContent = "";
     show($("login"), true); show($("main"), false); show($("logout"), false);
     if (token) $("loginMsg").textContent = e.status === 401 ? "Token 不正确" : e.message;
   }
@@ -228,6 +300,18 @@ document.addEventListener("DOMContentLoaded", () => {
   drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); pick(e.dataTransfer.files[0] || null); };
+
+  $("addUser").onclick = async () => {
+    const name = $("newUser").value.trim();
+    if (!name) return setUserMsg("请输入用户名", true);
+    try {
+      const u = await api("/users", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+      setUserMsg(""); $("newUser").value = "";
+      showToken(u.name, u.token);
+      refreshUsers();
+    } catch (e) { setUserMsg(e.message, true); }
+  };
+  $("newUser").onkeydown = (e) => { if (e.key === "Enter") $("addUser").click(); };
 
   const expiry = expiryPicker("expires");
   $("expiresBox").append(expiry);

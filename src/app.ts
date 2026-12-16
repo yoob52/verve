@@ -6,7 +6,9 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { Config } from "./config.js";
 import { isExpired, type ShareMeta, type ShareStore } from "./store.js";
 import { isShareId } from "./ids.js";
-import { createMcpServer, shareView } from "./mcp.js";
+import { createMcpServer, shareBase, shareView } from "./mcp.js";
+import { canAccess, type Principal } from "./auth.js";
+import { validateUsername, type UserStore } from "./users.js";
 import { BadRequest, TooLarge, parseExpiry, parseUpload } from "./upload.js";
 import { FAVICON_URL, htmlSandbox, notFoundPage, renderShare } from "./render.js";
 import { ADMIN_JS, adminPage, homePage } from "./admin.js";
@@ -29,7 +31,7 @@ const RAW_PERMISSIONS_POLICY = [
   "screen-wake-lock", "serial", "usb", "xr-spatial-tracking",
 ].map((feature) => `${feature}=()`).join(", ");
 
-export function createApp(config: Config, store: ShareStore) {
+export function createApp(config: Config, store: ShareStore, users: UserStore) {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", true);
@@ -38,9 +40,10 @@ export function createApp(config: Config, store: ShareStore) {
   const contentHost = hostOf(config.contentUrl);
   const tokenDigests = config.apiTokens.map(digest);
   const contentOrigin = new URL(config.contentUrl).origin;
-  const rawUrl = (id: string) => `${config.contentUrl}/share/${id}/raw`;
+  const sharePath = (meta: ShareMeta) => `${shareBase(meta)}/share/${meta.id}`;
+  const rawUrl = (meta: ShareMeta) => `${config.contentUrl}${sharePath(meta)}/raw`;
   // Pages embed raw content same-origin (relative) unless a separate content domain is configured.
-  const embedUrl = (id: string) => (isolated ? rawUrl(id) : `/share/${id}/raw`);
+  const embedUrl = (meta: ShareMeta) => (isolated ? rawUrl(meta) : `${sharePath(meta)}/raw`);
 
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -53,7 +56,7 @@ export function createApp(config: Config, store: ShareStore) {
   if (isolated) {
     app.use((req, res, next) => {
       const host = (req.headers.host ?? "").toLowerCase();
-      if (host === contentHost && !/^\/share\/[A-Za-z0-9]{24}\/raw$/.test(req.path) && req.path !== "/healthz") {
+      if (host === contentHost && !/^(\/[a-z0-9][a-z0-9_-]{1,31})?\/share\/[A-Za-z0-9]{24}\/raw$/.test(req.path) && req.path !== "/healthz") {
         res.status(404).type("text/plain").send("not found");
         return;
       }
@@ -61,15 +64,39 @@ export function createApp(config: Config, store: ShareStore) {
     });
   }
 
-  const requireToken = (req: Request, res: Response, next: NextFunction) => {
+  const authenticate = (req: Request): Principal | null => {
     const header = req.headers.authorization ?? "";
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    if (!token) return null;
     const d = digest(token);
-    if (!token || !tokenDigests.some((t) => timingSafeEqual(t, d))) {
+    if (tokenDigests.some((t) => timingSafeEqual(t, d))) return { admin: true };
+    const user = users.findByToken(token);
+    return user ? { admin: false, user: user.name } : null;
+  };
+
+  const requireToken = (req: Request, res: Response, next: NextFunction) => {
+    const principal = authenticate(req);
+    if (!principal) {
       res.status(401).json({ error: "unauthorized" });
       return;
     }
+    res.locals.principal = principal;
     next();
+  };
+
+  const requireAdmin = (_req: Request, res: Response, next: NextFunction) => {
+    if (!(res.locals.principal as Principal).admin) {
+      res.status(403).json({ error: "admin only" });
+      return;
+    }
+    next();
+  };
+
+  const principalOf = (res: Response) => res.locals.principal as Principal;
+  /** A share the caller may manage, or null (also for other users' shares, so ids don't leak). */
+  const ownShare = async (res: Response, id: string) => {
+    const meta = isShareId(id) ? await store.get(id) : null;
+    return meta && canAccess(principalOf(res), meta) ? meta : null;
   };
 
   const upload = multer({ storage: multer.memoryStorage(), defParamCharset: "utf8", limits: { fileSize: config.maxUploadBytes, files: 1, fields: 10, fieldSize: 64 * 1024, parts: 12 } });
@@ -107,7 +134,7 @@ export function createApp(config: Config, store: ShareStore) {
     try {
       const input = parseUpload(req, { requireFilename: true });
       if (input.data.length > config.maxUploadBytes) throw new TooLarge("content too large");
-      const meta = await store.create(input);
+      const meta = await store.create({ ...input, owner: principalOf(res).user });
       res.status(201).json(shareView(meta, config));
     } catch (err) {
       next(err);
@@ -118,15 +145,20 @@ export function createApp(config: Config, store: ShareStore) {
     try {
       const limit = Math.min(Number(req.query.limit ?? 100) || 100, 1000);
       const offset = Math.max(Number(req.query.offset ?? 0) || 0, 0);
-      const all = await store.list();
+      const all = (await store.list()).filter((m) => canAccess(principalOf(res), m));
       res.json({ total: all.length, shares: all.slice(offset, offset + limit).map((m) => shareView(m, config)) });
     } catch (err) {
       next(err);
     }
   });
 
+  api.get("/me", (_req, res) => {
+    const p = principalOf(res);
+    res.json({ admin: p.admin, user: p.user ?? null });
+  });
+
   api.get("/shares/:id", async (req, res) => {
-    const meta = await store.get(req.params.id);
+    const meta = await ownShare(res, req.params.id);
     if (!meta) {
       res.status(404).json({ error: "not found" });
       return;
@@ -136,7 +168,7 @@ export function createApp(config: Config, store: ShareStore) {
 
   api.put("/shares/:id", upload.single("file"), jsonBody, async (req, res, next) => {
     try {
-      const current = await store.get(req.params.id);
+      const current = await ownShare(res, req.params.id);
       if (!current) {
         res.status(404).json({ error: "not found" });
         return;
@@ -158,7 +190,7 @@ export function createApp(config: Config, store: ShareStore) {
       if (patch.title === undefined && patch.expiresAt === undefined) {
         throw new BadRequest("provide title, expires_in or expires_at");
       }
-      const meta = isShareId(req.params.id) ? await store.patch(req.params.id, patch) : null;
+      const meta = (await ownShare(res, req.params.id)) ? await store.patch(req.params.id, patch) : null;
       if (!meta) {
         res.status(404).json({ error: "not found" });
         return;
@@ -170,7 +202,7 @@ export function createApp(config: Config, store: ShareStore) {
   });
 
   api.delete("/shares/:id", async (req, res) => {
-    const deleted = isShareId(req.params.id) && (await store.delete(req.params.id));
+    const deleted = !!(await ownShare(res, req.params.id)) && (await store.delete(req.params.id));
     if (!deleted) {
       res.status(404).json({ error: "not found" });
       return;
@@ -178,11 +210,72 @@ export function createApp(config: Config, store: ShareStore) {
     res.json({ deleted: true, id: req.params.id });
   });
 
+  // ---- Users (admin only) ----
+  const userView = (u: { name: string; createdAt: string }, shares: ShareMeta[]) => ({
+    name: u.name,
+    created_at: u.createdAt,
+    shares: shares.filter((m) => m.owner === u.name).length,
+    base_url: `${config.publicUrl}/${u.name}/share/`,
+  });
+
+  api.get("/users", requireAdmin, async (_req, res, next) => {
+    try {
+      const shares = await store.list();
+      res.json({ users: users.list().map((u) => userView(u, shares)) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post("/users", requireAdmin, jsonBody, async (req, res, next) => {
+    try {
+      const name = (req.body ?? {}).name;
+      const invalid = validateUsername(name);
+      if (invalid) throw new BadRequest(invalid);
+      const created = await users.create(name);
+      if (!created) {
+        res.status(409).json({ error: `user ${name} already exists` });
+        return;
+      }
+      res.status(201).json({ ...userView(created.user, []), token: created.token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.post("/users/:name/token", requireAdmin, async (req, res, next) => {
+    try {
+      const token = await users.resetToken(req.params.name);
+      if (!token) {
+        res.status(404).json({ error: "not found" });
+        return;
+      }
+      res.json({ name: req.params.name, token });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.delete("/users/:name", requireAdmin, async (req, res, next) => {
+    try {
+      const name = req.params.name;
+      if (!(await users.delete(name))) {
+        res.status(404).json({ error: "not found" });
+        return;
+      }
+      const owned = (await store.list()).filter((m) => m.owner === name);
+      for (const m of owned) await store.delete(m.id);
+      res.json({ deleted: true, name, shares_deleted: owned.length });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.use("/api", api);
 
   // ---- Remote MCP (Streamable HTTP, stateless) ----
   app.post("/mcp", requireToken, jsonBody, async (req, res) => {
-    const server = createMcpServer(store, config);
+    const server = createMcpServer(store, config, principalOf(res));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
@@ -203,9 +296,10 @@ export function createApp(config: Config, store: ShareStore) {
   });
 
   // ---- Public share pages ----
-  const loadShare = async (id: string): Promise<ShareMeta | null> => {
+  /** A user's share is only reachable under its owner's directory; the admin's only at /share/<id>. */
+  const loadShare = async (id: string, owner: string | undefined): Promise<ShareMeta | null> => {
     const meta = await store.get(id);
-    if (!meta) return null;
+    if (!meta || meta.owner !== owner) return null;
     if (isExpired(meta)) {
       await store.delete(id);
       return null;
@@ -218,9 +312,9 @@ export function createApp(config: Config, store: ShareStore) {
     res.type("html").send(notFoundPage());
   };
 
-  app.get("/share/:id", async (req, res, next) => {
+  app.get(["/share/:id", "/:user/share/:id"], async (req, res, next) => {
     try {
-      const meta = await loadShare(req.params.id);
+      const meta = await loadShare(String(req.params.id), req.params.user as string | undefined);
       if (!meta) return sendNotFound(res);
       const content = ["markdown", "text"].includes(meta.kind) ? await store.readContent(meta.id) : Buffer.alloc(0);
       const frameSrc = isolated ? contentOrigin : "'self'";
@@ -231,15 +325,15 @@ export function createApp(config: Config, store: ShareStore) {
       );
       res.setHeader("X-Robots-Tag", "noindex, nofollow");
       res.setHeader("Cache-Control", "private, no-cache");
-      res.type("html").send(renderShare(meta, content, embedUrl(meta.id), config.htmlAllowScripts));
+      res.type("html").send(renderShare(meta, content, embedUrl(meta), config.htmlAllowScripts));
     } catch (err) {
       next(err);
     }
   });
 
-  app.get("/share/:id/raw", async (req, res, next) => {
+  app.get(["/share/:id/raw", "/:user/share/:id/raw"], async (req, res, next) => {
     try {
-      const meta = await loadShare(req.params.id);
+      const meta = await loadShare(String(req.params.id), req.params.user as string | undefined);
       if (!meta) {
         res.status(404).type("text/plain").send("not found");
         return;
@@ -248,12 +342,12 @@ export function createApp(config: Config, store: ShareStore) {
       // Uploaded HTML only ever runs inside the share page's sandboxed iframe: a top-level
       // document can always navigate itself, so browsers opening /raw directly get the share page.
       if (meta.kind === "html" && req.headers["sec-fetch-dest"] === "document") {
-        res.redirect(302, `${isolated ? config.publicUrl : ""}/share/${meta.id}`);
+        res.redirect(302, `${isolated ? config.publicUrl : ""}${sharePath(meta)}`);
         return;
       }
       const host = (req.headers.host ?? "").toLowerCase();
       if (isolated && host !== contentHost && (meta.kind === "html" || meta.kind === "svg")) {
-        res.redirect(302, rawUrl(meta.id));
+        res.redirect(302, rawUrl(meta));
         return;
       }
       const content = await store.readContent(meta.id);

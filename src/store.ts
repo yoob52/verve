@@ -14,6 +14,8 @@ export interface ShareMeta {
   createdAt: string;
   updatedAt: string;
   expiresAt: string | null;
+  /** Username that owns the share; absent for the admin's shares. */
+  owner?: string;
 }
 
 export interface ShareInput {
@@ -22,6 +24,8 @@ export interface ShareInput {
   title?: string;
   /** Absolute expiry; null never expires. Omitted: never on create, unchanged on update. */
   expiresAt?: string | null;
+  /** Owner on create; ignored on update. */
+  owner?: string;
 }
 
 export interface ShareMetaPatch {
@@ -63,6 +67,7 @@ export class ShareStore {
     if (!current) return null;
     const meta = this.buildMeta(id, {
       ...input,
+      owner: current.owner,
       title: input.title ?? current.title,
       expiresAt: input.expiresAt === undefined ? current.expiresAt : input.expiresAt,
     }, current.createdAt, new Date().toISOString());
@@ -85,7 +90,9 @@ export class ShareStore {
     const filename = sanitizeFilename(input.filename);
     const { kind, mime } = detectType(filename);
     const title = (input.title?.trim() || deriveTitle(filename, kind, input.data)).slice(0, 200);
-    return { id, title, filename, kind, mime, size: input.data.length, createdAt, updatedAt, expiresAt: input.expiresAt ?? null };
+    const meta: ShareMeta = { id, title, filename, kind, mime, size: input.data.length, createdAt, updatedAt, expiresAt: input.expiresAt ?? null };
+    if (input.owner) meta.owner = input.owner;
+    return meta;
   }
 
   private async write(meta: ShareMeta, data: Buffer): Promise<void> {

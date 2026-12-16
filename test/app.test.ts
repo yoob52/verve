@@ -6,6 +6,7 @@ import path from "node:path";
 import { createApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { ShareStore } from "../src/store.js";
+import { UserStore } from "../src/users.js";
 import { isShareId, newShareId } from "../src/ids.js";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -20,7 +21,9 @@ async function setup(env: Record<string, string> = {}) {
   const config = loadConfig({ VERVE_API_TOKEN: TOKEN, VERVE_DATA_DIR: dir, VERVE_PUBLIC_URL: "http://share.test", ...env });
   const store = new ShareStore(config.dataDir);
   await store.init();
-  return { app: createApp(config, store), store };
+  const users = new UserStore(config.dataDir);
+  await users.init();
+  return { app: createApp(config, store, users), store, users };
 }
 
 afterEach(async () => {
@@ -307,5 +310,100 @@ describe("remote mcp", () => {
     }).expect(200);
     expect(del.body.result.isError).toBeFalsy();
     await request(app).get(`/share/${share.id}`).expect(404);
+  });
+});
+
+describe("users", () => {
+  const mcpHeaders = (token: string) => ({ Authorization: `Bearer ${token}`, Accept: "application/json, text/event-stream" });
+
+  it("lets the admin manage users and scopes their shares to /<user>/share/<id>", async () => {
+    const { app, users } = await setup();
+    await request(app).post("/api/users").set(auth).send({ name: "Bad Name" }).expect(400);
+    await request(app).post("/api/users").set(auth).send({ name: "admin" }).expect(400);
+    const created = await request(app).post("/api/users").set(auth).send({ name: "user001" }).expect(201);
+    expect(created.body.token).toMatch(/^vu_/);
+    await request(app).post("/api/users").set(auth).send({ name: "user001" }).expect(409);
+    const u1 = { Authorization: `Bearer ${created.body.token}` };
+    const other = await request(app).post("/api/users").set(auth).send({ name: "user002" }).expect(201);
+    const u2 = { Authorization: `Bearer ${other.body.token}` };
+
+    expect((await request(app).get("/api/me").set(u1).expect(200)).body).toEqual({ admin: false, user: "user001" });
+    expect((await request(app).get("/api/me").set(auth).expect(200)).body).toEqual({ admin: true, user: null });
+    await request(app).get("/api/users").set(u1).expect(403);
+    await request(app).post("/api/users").set(u1).send({ name: "evil" }).expect(403);
+
+    const mine = await request(app).post("/api/shares").set(u1).send({ content: "# Mine", filename: "m.md" }).expect(201);
+    expect(mine.body.url).toBe(`http://share.test/user001/share/${mine.body.id}`);
+    expect(mine.body.owner).toBe("user001");
+    const adminShare = await request(app).post("/api/shares").set(auth).send({ content: "# Admin", filename: "a.md" }).expect(201);
+    expect(adminShare.body.url).toBe(`http://share.test/share/${adminShare.body.id}`);
+
+    expect((await request(app).get(`/user001/share/${mine.body.id}`).expect(200)).text).toContain("Mine");
+    await request(app).get(`/user001/share/${mine.body.id}/raw`).expect(200);
+    await request(app).get(`/share/${mine.body.id}`).expect(404);
+    await request(app).get(`/user002/share/${mine.body.id}`).expect(404);
+    await request(app).get(`/user001/share/${adminShare.body.id}`).expect(404);
+    await request(app).get(`/share/${adminShare.body.id}`).expect(200);
+
+    const html = await request(app).post("/api/shares").set(u1).send({ content: "<p>x</p>", filename: "h.html" }).expect(201);
+    const page = await request(app).get(`/user001/share/${html.body.id}`).expect(200);
+    expect(page.text).toContain(`src="/user001/share/${html.body.id}/raw"`);
+    const nav = await request(app).get(`/user001/share/${html.body.id}/raw`).set("Sec-Fetch-Dest", "document").expect(302);
+    expect(nav.headers.location).toBe(`/user001/share/${html.body.id}`);
+
+    expect((await request(app).get("/api/shares").set(u1).expect(200)).body.total).toBe(2);
+    expect((await request(app).get("/api/shares").set(u2).expect(200)).body.total).toBe(0);
+    expect((await request(app).get("/api/shares").set(auth).expect(200)).body.total).toBe(3);
+    await request(app).get(`/api/shares/${adminShare.body.id}`).set(u1).expect(404);
+    await request(app).put(`/api/shares/${mine.body.id}`).set(u2).send({ content: "x" }).expect(404);
+    await request(app).patch(`/api/shares/${mine.body.id}`).set(u2).send({ expires_in: 60 }).expect(404);
+    await request(app).delete(`/api/shares/${mine.body.id}`).set(u2).expect(404);
+    const upd = await request(app).put(`/api/shares/${mine.body.id}`).set(auth).send({ content: "# Mine v2" }).expect(200);
+    expect(upd.body.url).toBe(mine.body.url);
+
+    const list = await request(app).get("/api/users").set(auth).expect(200);
+    expect(list.body.users.find((u: { name: string }) => u.name === "user001").shares).toBe(2);
+
+    const reset = await request(app).post("/api/users/user001/token").set(auth).expect(200);
+    await request(app).get("/api/shares").set(u1).expect(401);
+    await request(app).get("/api/shares").set({ Authorization: `Bearer ${reset.body.token}` }).expect(200);
+
+    const raw = await fs.readFile(path.join((users as unknown as { file: string }).file), "utf8");
+    expect(raw).not.toContain(reset.body.token);
+
+    const del = await request(app).delete("/api/users/user001").set(auth).expect(200);
+    expect(del.body.shares_deleted).toBe(2);
+    await request(app).get(`/user001/share/${mine.body.id}`).expect(404);
+    await request(app).get("/api/shares").set({ Authorization: `Bearer ${reset.body.token}` }).expect(401);
+    await request(app).delete("/api/users/user001").set(auth).expect(404);
+  });
+
+  it("persists users across restarts", async () => {
+    const { app } = await setup();
+    const created = await request(app).post("/api/users").set(auth).send({ name: "keep" }).expect(201);
+    const dir = dirs[dirs.length - 1];
+    const config = loadConfig({ VERVE_API_TOKEN: TOKEN, VERVE_DATA_DIR: dir, VERVE_PUBLIC_URL: "http://share.test" });
+    const store = new ShareStore(dir);
+    await store.init();
+    const users = new UserStore(dir);
+    await users.init();
+    const again = createApp(config, store, users);
+    expect((await request(again).get("/api/me").set({ Authorization: `Bearer ${created.body.token}` }).expect(200)).body.user).toBe("keep");
+  });
+
+  it("scopes remote MCP tools to the user", async () => {
+    const { app } = await setup();
+    const { body } = await request(app).post("/api/users").set(auth).send({ name: "agent" }).expect(201);
+    const adminShare = await request(app).post("/api/shares").set(auth).send({ content: "# Admin", filename: "a.md" }).expect(201);
+    const call = (id: number, name: string, args: Record<string, unknown>) => request(app).post("/mcp").set(mcpHeaders(body.token))
+      .send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }).expect(200);
+    const up = await call(1, "upload_content", { content: "# Agent", filename: "x.md" });
+    expect(up.body.result.structuredContent.url).toBe(`http://share.test/agent/share/${up.body.result.structuredContent.id}`);
+    const list = await call(2, "list_shares", {});
+    expect(list.body.result.structuredContent.shares.map((s: { id: string }) => s.id)).toEqual([up.body.result.structuredContent.id]);
+    expect((await call(3, "delete_share", { id: adminShare.body.id })).body.result.isError).toBe(true);
+    expect((await call(4, "update_share", { id: adminShare.body.id, content: "x" })).body.result.isError).toBe(true);
+    expect((await call(5, "set_share_expiry", { id: adminShare.body.id, never: true })).body.result.isError).toBe(true);
+    await request(app).get(`/share/${adminShare.body.id}`).expect(200);
   });
 });

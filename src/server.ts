@@ -1,12 +1,15 @@
 import { loadConfig } from "./config.js";
 import { ShareStore } from "./store.js";
 import { createApp } from "./app.js";
+import { UserStore } from "./users.js";
 
 const config = loadConfig();
 const store = new ShareStore(config.dataDir);
 await store.init();
+const users = new UserStore(config.dataDir);
+await users.init();
 
-const app = createApp(config, store);
+const app = createApp(config, store, users);
 const server = app.listen(config.port, config.host, () => {
   console.log(`Verve listening on http://${config.host}:${config.port} (public URL ${config.publicUrl})`);
 });
