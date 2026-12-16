@@ -127,7 +127,7 @@ function expiryPicker(id, current) {
   sel.onchange = () => { sync(); if (sel.value === "custom" && !at.value) at.value = localInput(new Date(Date.now() + 7 * 86400000)); };
   if (current) { sel.value = "custom"; at.value = localInput(new Date(current)); }
   sync();
-  addEventListener("pageshow", sync);
+  if (id) addEventListener("pageshow", sync);
   wrap.value = () => {
     if (sel.value !== "custom") return { expires_in: sel.value };
     if (!at.value) throw new Error("请选择过期时间");
