@@ -119,14 +119,15 @@ function localInput(d) { const p = (n) => String(n).padStart(2, "0"); return d.g
 
 /** Preset lifetimes plus a custom date; value() gives { expires_in } or { expires_at } for the API. */
 function expiryPicker(id, current) {
-  const sel = el("select", { id: id || "" });
+  const sel = el("select", { id: id || "", autocomplete: "off" });
   for (const [v, t] of PRESETS) sel.append(el("option", { value: v, textContent: t }));
-  const at = el("input", { type: "datetime-local", className: "hidden", title: "过期时间" });
+  const at = el("input", { type: "datetime-local", className: "hidden", title: "过期时间", autocomplete: "off" });
   const wrap = el("div", { className: "expiry" }, sel, at);
   const sync = () => { show(at, sel.value === "custom"); at.min = localInput(new Date()); };
   sel.onchange = () => { sync(); if (sel.value === "custom" && !at.value) at.value = localInput(new Date(Date.now() + 7 * 86400000)); };
   if (current) { sel.value = "custom"; at.value = localInput(new Date(current)); }
   sync();
+  addEventListener("pageshow", sync);
   wrap.value = () => {
     if (sel.value !== "custom") return { expires_in: sel.value };
     if (!at.value) throw new Error("请选择过期时间");
@@ -206,7 +207,7 @@ async function enter() {
   }
 }
 
-function setMsg(text, err) { $("msg").textContent = text; $("msg").className = err ? "err" : "muted"; }
+function setMsg(text, err) { $("msg").textContent = text; $("msg").className = err ? "err" : "muted"; if (err) $("result").replaceChildren(); }
 
 function pick(file) { picked = file; $("drop").textContent = file ? file.name + " · " + fmtSize(file.size) : "拖拽文件到这里，或点击选择"; }
 
