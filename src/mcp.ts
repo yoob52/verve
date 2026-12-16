@@ -62,7 +62,8 @@ export const contentArgs = {
 export const expiryNote = (expiresAt: string | null) => (expiresAt ? ` (expires ${expiresAt})` : "");
 
 /** Remote MCP server exposed at /mcp. Each request gets a fresh, stateless instance. */
-export function createMcpServer(store: ShareStore, config: Config, principal: Principal): McpServer {
+/** `isActive` re-checks the caller after a write, so an upload racing its user's deletion is undone. */
+export function createMcpServer(store: ShareStore, config: Config, principal: Principal, isActive: () => boolean = () => true): McpServer {
   const server = new McpServer({ name: "verve", version: "0.1.0" });
   const getOwn = async (id: string) => {
     const meta = isShareId(id) ? await store.get(id) : null;
@@ -81,6 +82,10 @@ export function createMcpServer(store: ShareStore, config: Config, principal: Pr
       const data = Buffer.from(content, encoding ?? "utf8");
       if (data.length > config.maxUploadBytes) return error(`content exceeds ${config.maxUploadBytes} bytes`);
       const meta = await store.create({ data, filename, title, expiresAt, owner: principal.user });
+      if (!isActive()) {
+        await store.delete(meta.id);
+        return error("unauthorized");
+      }
       const view = shareView(meta, config);
       return result(view, `Shared: ${view.url}${expiryNote(view.expires_at)}`);
     }),

@@ -93,6 +93,8 @@ export function createApp(config: Config, store: ShareStore, users: UserStore) {
   };
 
   const principalOf = (res: Response) => res.locals.principal as Principal;
+  /** False once the caller's user has been deleted (e.g. while their request was in flight). */
+  const isActive = (p: Principal) => p.user === undefined || users.get(p.user) !== null;
   /** A share the caller may manage, or null (also for other users' shares, so ids don't leak). */
   const ownShare = async (res: Response, id: string) => {
     const meta = isShareId(id) ? await store.get(id) : null;
@@ -134,7 +136,13 @@ export function createApp(config: Config, store: ShareStore, users: UserStore) {
     try {
       const input = parseUpload(req, { requireFilename: true });
       if (input.data.length > config.maxUploadBytes) throw new TooLarge("content too large");
-      const meta = await store.create({ ...input, owner: principalOf(res).user });
+      const principal = principalOf(res);
+      const meta = await store.create({ ...input, owner: principal.user });
+      if (!isActive(principal)) {
+        await store.delete(meta.id);
+        res.status(401).json({ error: "unauthorized" });
+        return;
+      }
       res.status(201).json(shareView(meta, config));
     } catch (err) {
       next(err);
@@ -275,7 +283,8 @@ export function createApp(config: Config, store: ShareStore, users: UserStore) {
 
   // ---- Remote MCP (Streamable HTTP, stateless) ----
   app.post("/mcp", requireToken, jsonBody, async (req, res) => {
-    const server = createMcpServer(store, config, principalOf(res));
+    const principal = principalOf(res);
+    const server = createMcpServer(store, config, principal, () => isActive(principal));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
