@@ -286,7 +286,13 @@ function pick(file) { picked = file; $("drop").textContent = file ? file.name + 
 document.addEventListener("DOMContentLoaded", () => {
   $("loginBtn").onclick = () => { token = $("token").value.trim(); localStorage.setItem(KEY, token); enter(); };
   $("token").onkeydown = (e) => { if (e.key === "Enter") $("loginBtn").click(); };
-  $("logout").onclick = () => { localStorage.removeItem(KEY); token = ""; $("token").value = ""; $("loginMsg").textContent = ""; enter(); };
+  $("logout").onclick = () => {
+    localStorage.removeItem(KEY); token = ""; $("token").value = ""; $("loginMsg").textContent = "";
+    pick(null); $("file").value = ""; $("content").value = ""; $("filename").value = ""; $("title").value = "";
+    setMsg(""); $("result").replaceChildren(); $("result").style.display = "none";
+    $("tokenBox").replaceChildren(); show($("tokenBox"), false); $("users").replaceChildren(); $("list").replaceChildren();
+    enter();
+  };
   for (const b of document.querySelectorAll(".tabs button")) {
     b.onclick = () => {
       tab = b.dataset.tab;
