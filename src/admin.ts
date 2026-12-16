@@ -29,6 +29,10 @@ td.a{white-space:nowrap;text-align:right}
 #msg.err{color:var(--danger)}
 .result{margin-top:12px;padding:10px;border-radius:var(--radius);background:var(--surface);border:1px solid var(--border);word-break:break-all;font-size:13px;display:none}
 .hidden{display:none}
+.expiry{display:flex;gap:6px}.expiry>*{flex:1;min-width:0}
+td.n.soon{color:var(--danger)}
+tr.edit td{background:var(--surface)}
+.editbox{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.editbox .expiry{flex:1;min-width:260px}
 `;
 
 export function homePage(): string {
@@ -75,9 +79,7 @@ export function adminPage(): string {
   </div>
   <div class="row">
     <div><label for="title">标题（可选）</label><input id="title" placeholder="默认取文档标题"></div>
-    <div><label for="expires">有效期</label><select id="expires">
-      <option value="">永久</option><option value="3600">1 小时</option><option value="86400">1 天</option>
-      <option value="604800">7 天</option><option value="2592000">30 天</option></select></div>
+    <div><label for="expires">有效期</label><div id="expiresBox"></div></div>
   </div>
   <div class="actions"><button id="submit" class="btn">生成链接</button><span id="msg"></span></div>
   <div id="result" class="result"></div>
@@ -85,7 +87,7 @@ export function adminPage(): string {
 
 <section class="panel">
   <h2>我的分享 <span id="count" class="muted"></span></h2>
-  <table><thead><tr><th>标题</th><th>类型</th><th>大小</th><th>创建</th><th></th></tr></thead><tbody id="list"></tbody></table>
+  <table><thead><tr><th>标题</th><th>类型</th><th>大小</th><th>创建</th><th>过期</th><th></th></tr></thead><tbody id="list"></tbody></table>
   <p id="empty" class="muted hidden" style="font-size:13px">还没有分享。</p>
 </section>
 </div>
@@ -111,6 +113,37 @@ async function api(path, opts = {}) {
   return data;
 }
 
+const PRESETS = [["never", "永久"], ["3600", "1 小时"], ["86400", "1 天"], ["604800", "7 天"], ["2592000", "30 天"], ["7776000", "90 天"], ["custom", "指定时间…"]];
+
+function localInput(d) { const p = (n) => String(n).padStart(2, "0"); return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "T" + p(d.getHours()) + ":" + p(d.getMinutes()); }
+
+/** Preset lifetimes plus a custom date; value() gives { expires_in } or { expires_at } for the API. */
+function expiryPicker(id, current) {
+  const sel = el("select", { id: id || "", autocomplete: "off" });
+  for (const [v, t] of PRESETS) sel.append(el("option", { value: v, textContent: t }));
+  const at = el("input", { type: "datetime-local", className: "hidden", title: "过期时间", autocomplete: "off" });
+  const wrap = el("div", { className: "expiry" }, sel, at);
+  const sync = () => { show(at, sel.value === "custom"); at.min = localInput(new Date()); };
+  sel.onchange = () => { sync(); if (sel.value === "custom" && !at.value) at.value = localInput(new Date(Date.now() + 7 * 86400000)); };
+  if (current) { sel.value = "custom"; at.value = localInput(new Date(current)); }
+  sync();
+  if (id) addEventListener("pageshow", sync);
+  wrap.value = () => {
+    if (sel.value !== "custom") return { expires_in: sel.value };
+    if (!at.value) throw new Error("请选择过期时间");
+    const t = new Date(at.value);
+    if (t.getTime() <= Date.now()) throw new Error("过期时间必须晚于现在");
+    return { expires_at: t.toISOString() };
+  };
+  return wrap;
+}
+
+function expiryText(s) {
+  if (!s.expires_at) return "永久";
+  const d = new Date(s.expires_at);
+  return d.toLocaleDateString() + " " + d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 async function copy(text, btn) {
   try { await navigator.clipboard.writeText(text); const t = btn.textContent; btn.textContent = "已复制"; setTimeout(() => (btn.textContent = t), 1200); }
   catch { prompt("复制链接", text); }
@@ -132,14 +165,36 @@ async function refresh() {
       await api("/shares/" + s.id, { method: "DELETE" });
       refresh();
     };
-    const exp = s.expires_at ? " · " + new Date(s.expires_at).toLocaleString() + " 过期" : "";
-    tbody.append(el("tr", {},
+    const soon = s.expires_at && Date.parse(s.expires_at) - Date.now() < 86400000;
+    const row = el("tr", {},
       el("td", { className: "t" }, open),
       el("td", {}, el("span", { className: "kind", textContent: s.kind })),
       el("td", { className: "n", textContent: fmtSize(s.size) }),
-      el("td", { className: "n", textContent: new Date(s.created_at).toLocaleDateString() + exp }),
-      el("td", { className: "a" }, cp, " ", del)));
+      el("td", { className: "n", textContent: new Date(s.created_at).toLocaleDateString() }),
+      el("td", { className: "n exp" + (soon ? " soon" : ""), textContent: expiryText(s) }));
+    const edit = el("button", { className: "btn ghost sm", textContent: "有效期" });
+    edit.onclick = () => editExpiry(row, s);
+    row.append(el("td", { className: "a" }, cp, " ", edit, " ", del));
+    tbody.append(row);
   }
+}
+
+function editExpiry(row, s) {
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains("edit")) { next.remove(); return; }
+  const picker = expiryPicker("", s.expires_at);
+  const msg = el("span", { className: "muted" });
+  const save = el("button", { className: "btn sm", textContent: "保存" });
+  const cancel = el("button", { className: "btn ghost sm", textContent: "取消" });
+  const tr = el("tr", { className: "edit" }, el("td", { colSpan: 6 }, el("div", { className: "editbox" }, el("span", { textContent: "有效期" }), picker, save, cancel, msg)));
+  cancel.onclick = () => tr.remove();
+  save.onclick = async () => {
+    try {
+      await api("/shares/" + s.id, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(picker.value()) });
+      refresh();
+    } catch (e) { msg.textContent = e.message; msg.className = "err"; }
+  };
+  row.after(tr);
 }
 
 async function enter() {
@@ -152,7 +207,7 @@ async function enter() {
   }
 }
 
-function setMsg(text, err) { $("msg").textContent = text; $("msg").className = err ? "err" : "muted"; }
+function setMsg(text, err) { $("msg").textContent = text; $("msg").className = err ? "err" : "muted"; if (err) $("result").replaceChildren(); }
 
 function pick(file) { picked = file; $("drop").textContent = file ? file.name + " · " + fmtSize(file.size) : "拖拽文件到这里，或点击选择"; }
 
@@ -174,22 +229,26 @@ document.addEventListener("DOMContentLoaded", () => {
   drop.ondragleave = () => drop.classList.remove("over");
   drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); pick(e.dataTransfer.files[0] || null); };
 
+  const expiry = expiryPicker("expires");
+  $("expiresBox").append(expiry);
+
   $("submit").onclick = async () => {
     const title = $("title").value.trim();
-    const expires = $("expires").value;
+    let expires;
+    try { expires = expiry.value(); } catch (e) { return setMsg(e.message, true); }
     let opts;
     if (tab === "file") {
       if (!picked) return setMsg("请选择文件", true);
       const fd = new FormData();
       fd.append("file", picked);
       if (title) fd.append("title", title);
-      if (expires) fd.append("expires_in", expires);
+      for (const [k, v] of Object.entries(expires)) fd.append(k, v);
       opts = { method: "POST", body: fd };
     } else {
       const filename = $("filename").value.trim() || "untitled.md";
       const content = $("content").value;
       if (!content) return setMsg("内容为空", true);
-      opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename, content, title: title || undefined, expires_in: expires || undefined }) };
+      opts = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ filename, content, title: title || undefined, ...expires }) };
     }
     setMsg("上传中…");
     try {
@@ -198,7 +257,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const r = $("result");
       const cp = el("button", { className: "btn sm", textContent: "复制" });
       cp.onclick = () => copy(s.url, cp);
-      r.replaceChildren(el("a", { href: s.url, target: "_blank", rel: "noreferrer", textContent: s.url }), " ", cp);
+      r.replaceChildren(el("a", { href: s.url, target: "_blank", rel: "noreferrer", textContent: s.url }), " ", cp,
+        el("span", { className: "muted", textContent: " · " + (s.expires_at ? expiryText(s) + " 过期" : "永久有效") }));
       r.style.display = "block";
       pick(null); $("file").value = ""; $("content").value = ""; $("title").value = "";
       refresh();
