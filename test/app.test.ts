@@ -196,6 +196,42 @@ describe("api", () => {
     await request(app).get(`/share/${res.body.id}`).expect(404);
   });
 
+  it("sets an absolute expiry on upload and validates it", async () => {
+    const at = new Date(Date.now() + 3600_000).toISOString();
+    const res = await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: at }).expect(201);
+    expect(res.body.expires_at).toBe(at);
+    const multi = await request(app).post("/api/shares").set(auth).field("expires_at", at).attach("file", Buffer.from("x"), "a.txt").expect(201);
+    expect(multi.body.expires_at).toBe(at);
+    await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: "2000-01-01T00:00:00Z" }).expect(400);
+    await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: "tomorrow" }).expect(400);
+    await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_at: at, expires_in: 60 }).expect(400);
+    await request(app).post("/api/shares").set(auth).send({ content: "x", filename: "a.txt", expires_in: 1e12 }).expect(400);
+  });
+
+  it("changes expiry without touching content", async () => {
+    const a = await request(app).post("/api/shares").set(auth).send({ content: "# Keep", filename: "a.md", expires_in: 1 }).expect(201);
+    const longer = await request(app).patch(`/api/shares/${a.body.id}`).set(auth).send({ expires_in: 86400 }).expect(200);
+    expect(Date.parse(longer.body.expires_at)).toBeGreaterThan(Date.now() + 86000_000);
+    expect(longer.body.url).toBe(a.body.url);
+    expect(longer.body.size).toBe(a.body.size);
+    await new Promise((r) => setTimeout(r, 1100));
+    expect((await request(app).get(`/share/${a.body.id}`).expect(200)).text).toContain("Keep");
+
+    const upd = await request(app).put(`/api/shares/${a.body.id}`).set(auth).send({ content: "# New" }).expect(200);
+    expect(upd.body.expires_at).toBe(longer.body.expires_at);
+
+    const never = await request(app).patch(`/api/shares/${a.body.id}`).set(auth).send({ expires_at: "never" }).expect(200);
+    expect(never.body.expires_at).toBeNull();
+    const renamed = await request(app).patch(`/api/shares/${a.body.id}`).set(auth).send({ title: "Renamed" }).expect(200);
+    expect(renamed.body.title).toBe("Renamed");
+    expect(renamed.body.expires_at).toBeNull();
+
+    await request(app).patch(`/api/shares/${a.body.id}`).set(auth).send({}).expect(400);
+    await request(app).patch(`/api/shares/${a.body.id}`).set(auth).send({ expires_at: "2000-01-01T00:00:00Z" }).expect(400);
+    await request(app).patch(`/api/shares/${a.body.id}`).send({ expires_in: 60 }).expect(401);
+    await request(app).patch("/api/shares/AAAAAAAAAAAAAAAAAAAAAAAA").set(auth).send({ expires_in: 60 }).expect(404);
+  });
+
   it("rejects bad ids and oversize uploads", async () => {
     await request(app).get("/share/short").expect(404);
     await request(app).get("/share/..%2F..%2Fetc").expect(404);
@@ -234,7 +270,7 @@ describe("remote mcp", () => {
 
     const tools = await request(app).post("/mcp").set(headers).send({ jsonrpc: "2.0", id: 2, method: "tools/list" }).expect(200);
     expect(tools.body.result.tools.map((t: { name: string }) => t.name).sort())
-      .toEqual(["delete_share", "list_shares", "update_share", "upload_content"]);
+      .toEqual(["delete_share", "list_shares", "set_share_expiry", "update_share", "upload_content"]);
 
     const up = await request(app).post("/mcp").set(headers).send({
       jsonrpc: "2.0", id: 3, method: "tools/call",
@@ -244,6 +280,22 @@ describe("remote mcp", () => {
     expect(share.url).toMatch(/\/share\/[A-Za-z0-9]{24}$/);
     const page = await request(app).get(`/share/${share.id}`).expect(200);
     expect(page.text).toContain("From agent");
+
+    const call = (id: number, name: string, args: Record<string, unknown>) => request(app).post("/mcp").set(headers)
+      .send({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }).expect(200);
+    const at = new Date(Date.now() + 7200_000).toISOString();
+    const set = await call(10, "set_share_expiry", { id: share.id, expires_at: at });
+    expect(set.body.result.structuredContent.expires_at).toBe(at);
+    const ext = await call(11, "set_share_expiry", { id: share.id, expires_in_seconds: 86400 });
+    expect(Date.parse(ext.body.result.structuredContent.expires_at)).toBeGreaterThan(Date.parse(at));
+    const never = await call(12, "set_share_expiry", { id: share.id, never: true });
+    expect(never.body.result.structuredContent.expires_at).toBeNull();
+    expect((await call(13, "set_share_expiry", { id: share.id })).body.result.isError).toBe(true);
+    expect((await call(14, "set_share_expiry", { id: share.id, expires_at: "2000-01-01T00:00:00Z" })).body.result.isError).toBe(true);
+    const upd = await call(15, "update_share", { id: share.id, content: "# v2", expires_in_seconds: 60 });
+    expect(upd.body.result.structuredContent.expires_at).toBeTruthy();
+    const timed = await call(16, "upload_content", { content: "x", filename: "t.txt", expires_at: at });
+    expect(timed.body.result.structuredContent.expires_at).toBe(at);
 
     const del = await request(app).post("/mcp").set(headers).send({
       jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "delete_share", arguments: { id: share.id } },

@@ -7,7 +7,7 @@ import type { Config } from "./config.js";
 import { isExpired, type ShareMeta, type ShareStore } from "./store.js";
 import { isShareId } from "./ids.js";
 import { createMcpServer, shareView } from "./mcp.js";
-import { BadRequest, TooLarge, parseUpload } from "./upload.js";
+import { BadRequest, TooLarge, parseExpiry, parseUpload } from "./upload.js";
 import { FAVICON_URL, htmlSandbox, notFoundPage, renderShare } from "./render.js";
 import { ADMIN_JS, adminPage, homePage } from "./admin.js";
 
@@ -145,6 +145,25 @@ export function createApp(config: Config, store: ShareStore) {
       if (input.data.length > config.maxUploadBytes) throw new TooLarge("content too large");
       const meta = await store.update(current.id, input);
       res.json(shareView(meta!, config));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  api.patch("/shares/:id", jsonBody, async (req, res, next) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.title !== undefined && typeof body.title !== "string") throw new BadRequest("title must be a string");
+      const patch = { title: body.title as string | undefined, expiresAt: parseExpiry(body.expires_in, body.expires_at) };
+      if (patch.title === undefined && patch.expiresAt === undefined) {
+        throw new BadRequest("provide title, expires_in or expires_at");
+      }
+      const meta = isShareId(req.params.id) ? await store.patch(req.params.id, patch) : null;
+      if (!meta) {
+        res.status(404).json({ error: "not found" });
+        return;
+      }
+      res.json(shareView(meta, config));
     } catch (err) {
       next(err);
     }

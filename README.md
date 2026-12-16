@@ -5,7 +5,7 @@
 - **随机长链接**：24 位 base62 ID（约 143 bit 随机），无法枚举或猜测；分享页带 `noindex`、`no-referrer`。
 - **渲染**：`.md` 服务端渲染（含代码高亮、表格）；`.html` 在沙箱 iframe 中完整展示（可运行脚本，但被隔离）；图片 / SVG / PDF 内联预览；代码与文本高亮显示；其他类型只提供下载。
 - **MCP**：远程 HTTP MCP（`/mcp`，零安装）+ 本地 stdio MCP（可直接上传本地文件）。工具：上传、更新（链接不变）、列表、删除。
-- **管理后台**：`/admin`，用 Token 登录，可拖拽上传、粘贴内容、复制链接、删除，可设置有效期。
+- **管理后台**：`/admin`，用 Token 登录，可拖拽上传、粘贴内容、复制链接、删除；上传时可设置有效期（预设时长或指定时间），之后也能随时修改。
 - **部署**：Docker + Caddy，一条命令启动，自动申请 HTTPS 证书。数据存于 Docker 卷，无数据库。
 
 ## 快速部署（Docker + Caddy）
@@ -70,7 +70,9 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ### 方式一：远程 HTTP MCP（推荐，零安装）
 
-地址 `https://share.example.com/mcp`，请求头 `Authorization: Bearer <token>`。工具：`upload_content`、`update_share`、`list_shares`、`delete_share`。Agent 把内容作为参数传入（适合 md / html / 文本）。
+地址 `https://share.example.com/mcp`，请求头 `Authorization: Bearer <token>`。工具：`upload_content`、`update_share`、`set_share_expiry`、`list_shares`、`delete_share`。Agent 把内容作为参数传入（适合 md / html / 文本）。
+
+有效期：上传和 `update_share` 可传 `expires_in_seconds`（从现在起的秒数）或 `expires_at`（ISO 8601，如 `2027-01-31T18:00:00+08:00`），不传则上传为永久、更新时保持原有效期。`set_share_expiry` 只改有效期，不动内容和链接：三选一传 `expires_in_seconds`、`expires_at` 或 `never: true`。对 Agent 说「把这个链接延长到月底」「改成永久」即可。
 
 Claude Code：
 
@@ -131,9 +133,12 @@ Claude Code：`claude mcp add verve -e VERVE_URL=https://share.example.com -e VE
 ```bash
 # 上传文件
 curl -H "Authorization: Bearer $TOKEN" -F file=@report.md https://share.example.com/api/shares
-# 上传内容（JSON）；可选 title、expires_in（秒）、encoding（utf8|base64）
+# 上传内容（JSON）；可选 title、expires_in（秒）或 expires_at（ISO 8601）、encoding（utf8|base64）
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"filename":"note.md","content":"# Hello"}' https://share.example.com/api/shares
+# 修改有效期（不改内容）：expires_in 秒数 / expires_at 时间 / "never" 永久
+curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"expires_at":"2027-01-31T18:00:00+08:00"}' https://share.example.com/api/shares/<id>
 ```
 
 | 方法 | 路径 | 说明 |
@@ -141,7 +146,8 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 | `POST` | `/api/shares` | 上传（multipart `file` 或 JSON），返回 `{ id, url, ... }` |
 | `GET` | `/api/shares?limit=&offset=` | 列表，最新在前 |
 | `GET` | `/api/shares/:id` | 详情 |
-| `PUT` | `/api/shares/:id` | 替换内容，链接不变 |
+| `PUT` | `/api/shares/:id` | 替换内容，链接不变；有效期不传则保持 |
+| `PATCH` | `/api/shares/:id` | 只改 `title` / `expires_in` / `expires_at`（`"never"` 为永久） |
 | `DELETE` | `/api/shares/:id` | 删除，链接立即失效 |
 
 公开路由：`/share/:id`（展示页）、`/share/:id/raw`（原始内容）、`/healthz`。

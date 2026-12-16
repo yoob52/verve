@@ -20,7 +20,13 @@ export interface ShareInput {
   data: Buffer;
   filename: string;
   title?: string;
-  expiresInSeconds?: number | null;
+  /** Absolute expiry; null never expires. Omitted: never on create, unchanged on update. */
+  expiresAt?: string | null;
+}
+
+export interface ShareMetaPatch {
+  title?: string;
+  expiresAt?: string | null;
 }
 
 const META_FILE = "meta.json";
@@ -58,10 +64,20 @@ export class ShareStore {
     const meta = this.buildMeta(id, {
       ...input,
       title: input.title ?? current.title,
-      expiresInSeconds: input.expiresInSeconds,
+      expiresAt: input.expiresAt === undefined ? current.expiresAt : input.expiresAt,
     }, current.createdAt, new Date().toISOString());
-    if (input.expiresInSeconds === undefined) meta.expiresAt = current.expiresAt;
     await this.write(meta, input.data);
+    return meta;
+  }
+
+  /** Changes title and/or expiry without touching the content. */
+  async patch(id: string, patch: ShareMetaPatch): Promise<ShareMeta | null> {
+    const current = await this.get(id);
+    if (!current) return null;
+    const meta: ShareMeta = { ...current, updatedAt: new Date().toISOString() };
+    if (patch.title !== undefined) meta.title = patch.title.trim().slice(0, 200) || current.title;
+    if (patch.expiresAt !== undefined) meta.expiresAt = patch.expiresAt;
+    await this.writeMeta(meta);
     return meta;
   }
 
@@ -69,10 +85,7 @@ export class ShareStore {
     const filename = sanitizeFilename(input.filename);
     const { kind, mime } = detectType(filename);
     const title = (input.title?.trim() || deriveTitle(filename, kind, input.data)).slice(0, 200);
-    const expiresAt = input.expiresInSeconds && input.expiresInSeconds > 0
-      ? new Date(Date.now() + input.expiresInSeconds * 1000).toISOString()
-      : null;
-    return { id, title, filename, kind, mime, size: input.data.length, createdAt, updatedAt, expiresAt };
+    return { id, title, filename, kind, mime, size: input.data.length, createdAt, updatedAt, expiresAt: input.expiresAt ?? null };
   }
 
   private async write(meta: ShareMeta, data: Buffer): Promise<void> {
@@ -80,8 +93,14 @@ export class ShareStore {
     const suffix = `.${randomBytes(6).toString("hex")}.tmp`;
     await fs.writeFile(path.join(dir, CONTENT_FILE + suffix), data);
     await fs.rename(path.join(dir, CONTENT_FILE + suffix), path.join(dir, CONTENT_FILE));
-    await fs.writeFile(path.join(dir, META_FILE + suffix), JSON.stringify(meta, null, 2));
-    await fs.rename(path.join(dir, META_FILE + suffix), path.join(dir, META_FILE));
+    await this.writeMeta(meta);
+  }
+
+  private async writeMeta(meta: ShareMeta): Promise<void> {
+    const dir = this.dir(meta.id);
+    const tmp = path.join(dir, `${META_FILE}.${randomBytes(6).toString("hex")}.tmp`);
+    await fs.writeFile(tmp, JSON.stringify(meta, null, 2));
+    await fs.rename(tmp, path.join(dir, META_FILE));
   }
 
   async exists(id: string): Promise<boolean> {
