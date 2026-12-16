@@ -18,7 +18,8 @@ export function parseExpiry(expiresIn: unknown, expiresAt: unknown, now = Date.n
   if (hasIn && hasAt) throw new BadRequest("give either expires_in or expires_at, not both");
   if (hasIn) {
     if (isNever(expiresIn)) return null;
-    const n = Number(expiresIn);
+    const valid = typeof expiresIn === "number" || (typeof expiresIn === "string" && expiresIn.trim() !== "");
+    const n = valid ? Number(expiresIn) : NaN;
     if (!Number.isFinite(n) || n < 0) throw new BadRequest("expires_in must be a non-negative number of seconds");
     if (n > MAX_LIFETIME_SECONDS) throw new BadRequest("expires_in must be at most 100 years");
     if (n === 0) return null;
