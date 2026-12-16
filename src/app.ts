@@ -1,16 +1,18 @@
 import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { timingSafeEqual, createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Config } from "./config.js";
 import { isExpired, type ShareMeta, type ShareStore } from "./store.js";
 import { isShareId } from "./ids.js";
 import { createMcpServer, shareView } from "./mcp.js";
 import { BadRequest, TooLarge, parseUpload } from "./upload.js";
-import { htmlSandbox, notFoundPage, renderShare } from "./render.js";
+import { FAVICON_URL, htmlSandbox, notFoundPage, renderShare } from "./render.js";
 import { ADMIN_JS, adminPage, homePage } from "./admin.js";
 
 const VIEW_CSP_BASE = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const FAVICON_FILE = fileURLToPath(new URL("../assets/verve.svg", import.meta.url));
 
 function hostOf(url: string): string {
   return new URL(url).host.toLowerCase();
@@ -78,7 +80,7 @@ export function createApp(config: Config, store: ShareStore) {
   });
 
   app.get("/", (_req, res) => {
-    res.setHeader("Content-Security-Policy", VIEW_CSP_BASE);
+    res.setHeader("Content-Security-Policy", `${VIEW_CSP_BASE}; img-src 'self'`);
     res.type("html").send(homePage());
   });
 
@@ -90,6 +92,11 @@ export function createApp(config: Config, store: ShareStore) {
   app.get("/assets/admin.js", (_req, res) => {
     res.type("application/javascript").setHeader("Cache-Control", "no-cache");
     res.send(ADMIN_JS);
+  });
+
+  app.get(FAVICON_URL, (_req, res) => {
+    res.setHeader("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    res.sendFile(FAVICON_FILE);
   });
 
   // ---- API ----
@@ -188,7 +195,7 @@ export function createApp(config: Config, store: ShareStore) {
   };
 
   const sendNotFound = (res: Response) => {
-    res.status(404).setHeader("Content-Security-Policy", VIEW_CSP_BASE);
+    res.status(404).setHeader("Content-Security-Policy", `${VIEW_CSP_BASE}; img-src 'self'`);
     res.type("html").send(notFoundPage());
   };
 

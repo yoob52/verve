@@ -10,6 +10,7 @@ import { isShareId, newShareId } from "../src/ids.js";
 
 const TOKEN = "test-token-0123456789abcdef";
 const auth = { Authorization: `Bearer ${TOKEN}` };
+const faviconLink = '<link rel="icon" type="image/svg+xml" href="/assets/verve.svg">';
 
 const dirs: string[] = [];
 
@@ -41,6 +42,27 @@ describe("config", () => {
   });
 });
 
+describe("favicon", () => {
+  it("serves the SVG with nosniff and a restrictive policy", async () => {
+    const { app } = await setup();
+    const icon = await request(app).get("/assets/verve.svg")
+      .expect(200)
+      .expect("Content-Type", "image/svg+xml")
+      .expect("X-Content-Type-Options", "nosniff")
+      .expect("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    expect(icon.body.toString()).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+  });
+
+  it("links the favicon on home, admin and not-found pages", async () => {
+    const { app } = await setup();
+    for (const [url, status] of [["/", 200], ["/admin", 200], ["/share/missing", 404]] as const) {
+      const page = await request(app).get(url).expect(status);
+      expect(page.text).toContain(faviconLink);
+      expect(page.headers["content-security-policy"]).toContain("img-src 'self'");
+    }
+  });
+});
+
 describe("api", () => {
   let app: Awaited<ReturnType<typeof setup>>["app"];
   beforeEach(async () => {
@@ -65,6 +87,8 @@ describe("api", () => {
     expect(res.body.url).toMatch(/^http:\/\/share\.test\/share\/[A-Za-z0-9]{24}$/);
 
     const page = await request(app).get(`/share/${res.body.id}`).expect(200);
+    expect(page.text).toContain(faviconLink);
+    expect(page.headers["content-security-policy"]).toContain("img-src 'self'");
     expect(page.text).toContain("<h1>Hello</h1>");
     expect(page.text).not.toContain("<script>alert(1)</script>");
     expect(page.text).toContain("&lt;script&gt;");
@@ -193,6 +217,7 @@ describe("separate content domain", () => {
     await request(app).get(`/share/${res.body.id}/raw`).set("Host", "share.test").expect(302);
     await request(app).get(`/share/${res.body.id}/raw`).set("Host", "usercontent.test").expect(200);
     await request(app).get("/admin").set("Host", "usercontent.test").expect(404);
+    await request(app).get("/assets/verve.svg").set("Host", "usercontent.test").expect(404);
     await request(app).get("/api/shares").set("Host", "usercontent.test").set(auth).expect(404);
   });
 });
