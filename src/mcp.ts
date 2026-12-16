@@ -2,13 +2,15 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Config } from "./config.js";
 import type { ShareMeta, ShareStore } from "./store.js";
+import { canAccess, type Principal } from "./auth.js";
 import { isShareId } from "./ids.js";
 import { BadRequest, parseExpiry } from "./upload.js";
 
 export function shareView(meta: ShareMeta, config: Config) {
   return {
     id: meta.id,
-    url: `${config.publicUrl}/share/${meta.id}`,
+    url: `${config.publicUrl}${shareBase(meta)}/share/${meta.id}`,
+    owner: meta.owner ?? null,
     title: meta.title,
     filename: meta.filename,
     kind: meta.kind,
@@ -18,6 +20,9 @@ export function shareView(meta: ShareMeta, config: Config) {
     expires_at: meta.expiresAt,
   };
 }
+
+/** Path prefix of a share's links: "" for the admin's shares, "/<user>" for a user's. */
+export const shareBase = (meta: Pick<ShareMeta, "owner">) => (meta.owner ? `/${meta.owner}` : "");
 
 function result(value: unknown, text: string) {
   return {
@@ -57,8 +62,13 @@ export const contentArgs = {
 export const expiryNote = (expiresAt: string | null) => (expiresAt ? ` (expires ${expiresAt})` : "");
 
 /** Remote MCP server exposed at /mcp. Each request gets a fresh, stateless instance. */
-export function createMcpServer(store: ShareStore, config: Config): McpServer {
+/** `isActive` re-checks the caller after a write, so an upload racing its user's deletion is undone. */
+export function createMcpServer(store: ShareStore, config: Config, principal: Principal, isActive: () => boolean = () => true): McpServer {
   const server = new McpServer({ name: "verve", version: "0.1.0" });
+  const getOwn = async (id: string) => {
+    const meta = isShareId(id) ? await store.get(id) : null;
+    return meta && canAccess(principal, meta) ? meta : null;
+  };
 
   server.registerTool(
     "upload_content",
@@ -71,7 +81,11 @@ export function createMcpServer(store: ShareStore, config: Config): McpServer {
       const expiresAt = parseExpiry(expires_in_seconds, expires_at) ?? null;
       const data = Buffer.from(content, encoding ?? "utf8");
       if (data.length > config.maxUploadBytes) return error(`content exceeds ${config.maxUploadBytes} bytes`);
-      const meta = await store.create({ data, filename, title, expiresAt });
+      const meta = await store.create({ data, filename, title, expiresAt, owner: principal.user });
+      if (!isActive()) {
+        await store.delete(meta.id);
+        return error("unauthorized");
+      }
       const view = shareView(meta, config);
       return result(view, `Shared: ${view.url}${expiryNote(view.expires_at)}`);
     }),
@@ -92,7 +106,7 @@ export function createMcpServer(store: ShareStore, config: Config): McpServer {
       },
     },
     async ({ id, content, filename, title, encoding, expires_in_seconds, expires_at }) => guarded(async () => {
-      const current = isShareId(id) ? await store.get(id) : null;
+      const current = await getOwn(id);
       if (!current) return error(`share ${id} not found`);
       const expiresAt = parseExpiry(expires_in_seconds, expires_at);
       const data = Buffer.from(content, encoding ?? "utf8");
@@ -118,7 +132,7 @@ export function createMcpServer(store: ShareStore, config: Config): McpServer {
       const given = [expires_in_seconds !== undefined, expires_at !== undefined, never === true].filter(Boolean).length;
       if (given !== 1) return error("give exactly one of expires_in_seconds, expires_at or never: true");
       const expiresAt = never ? null : parseExpiry(expires_in_seconds, expires_at);
-      const meta = isShareId(id) ? await store.patch(id, { expiresAt }) : null;
+      const meta = (await getOwn(id)) ? await store.patch(id, { expiresAt }) : null;
       if (!meta) return error(`share ${id} not found`);
       const view = shareView(meta, config);
       return result(view, `${view.url}${expiryNote(view.expires_at) || " never expires"}`);
@@ -133,7 +147,7 @@ export function createMcpServer(store: ShareStore, config: Config): McpServer {
       inputSchema: { limit: z.number().int().positive().max(500).optional().describe("Max items, default 50") },
     },
     async ({ limit }) => {
-      const shares = (await store.list()).slice(0, limit ?? 50).map((m) => shareView(m, config));
+      const shares = (await store.list()).filter((m) => canAccess(principal, m)).slice(0, limit ?? 50).map((m) => shareView(m, config));
       const text = shares.length
         ? shares.map((s) => `${s.title} (${s.filename}) ${s.url}`).join("\n")
         : "No shares yet.";
@@ -149,7 +163,7 @@ export function createMcpServer(store: ShareStore, config: Config): McpServer {
       inputSchema: { id: z.string().describe("Share id (the part after /share/)") },
     },
     async ({ id }) => {
-      const deleted = isShareId(id) && (await store.delete(id));
+      const deleted = !!(await getOwn(id)) && (await store.delete(id));
       return deleted ? result({ deleted: true, id }, `Deleted ${id}`) : error(`share ${id} not found`);
     },
   );

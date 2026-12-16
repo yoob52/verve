@@ -47,19 +47,29 @@ sudo nginx -t && sudo systemctl reload nginx
 
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
-| `VERVE_API_TOKEN` | 上传 / 管理 / MCP 用的 Token，必填，≥16 位；多个用逗号分隔 | — |
+| `VERVE_API_TOKEN` | 管理员 Token（上传 / 管理 / MCP / 用户管理），必填，≥16 位；多个用逗号分隔 | — |
 | `VERVE_PUBLIC_URL` | 对外访问地址，用于生成分享链接（compose 中由 `VERVE_DOMAIN` 生成） | `http://localhost:3000` |
 | `VERVE_CONTENT_URL` | 可选，独立的用户内容域名（compose 中由 `VERVE_CONTENT_DOMAIN` 生成） | 同 `VERVE_PUBLIC_URL` |
 | `VERVE_MAX_UPLOAD_MB` | 单个文件上限 | `20` |
 | `VERVE_HTML_ALLOW_SCRIPTS` | 是否允许上传的 HTML 运行 JS（始终在沙箱内） | `true` |
 | `VERVE_DATA_DIR` / `PORT` | 数据目录 / 监听端口 | `/data` / `3000` |
 
+## 多用户
+
+管理员（`VERVE_API_TOKEN`）可以在后台「用户」面板里新建用户，把 Verve 分享给别人用：
+
+- 用户名限 2–32 位小写字母、数字、`-`、`_`，`admin`、`api`、`share`、`mcp` 等系统路径名保留不可用。
+- 新建或「重置 Token」时生成一次性显示的 Token（`vu_` 开头），服务器只在 `data/users.json` 里存 SHA-256 哈希；面板同时给出可直接复制的 MCP 配置。重置后旧 Token 立即失效。
+- 用户用自己的 Token 配置 MCP（远程 `/mcp` 或本地 stdio，方式同下）或登录 `/admin`，只能看到和管理自己的分享，看不到用户面板。
+- 用户的分享链接在自己的目录下：`https://share.example.com/user001/share/<id>`。这类分享**只能**通过该目录访问，`/share/<id>` 或其他用户的目录都返回 404。管理员的分享仍是 `/share/<id>`，已有链接不变。
+- 管理员能看到、修改、删除所有分享（列表中标注 `@用户名`）；删除用户会同时删除他的全部分享。
+
 ## 安全与沙箱隔离
 
 上传接口只接受持有 Token 的请求；即便如此，Verve 仍把所有上传内容视为不可信：
 
 1. **HTML 运行在不透明源（opaque origin）沙箱里**：`/share/<id>/raw` 返回 `Content-Security-Policy: sandbox allow-scripts ...`，外层 iframe 也带 `sandbox`，且**永不包含** `allow-same-origin` / `allow-top-navigation` / `allow-forms` / `allow-popups-to-escape-sandbox`。上传页面里的脚本无法读取 Verve 的 Cookie、localStorage（管理 Token 所在处）、无法调用 API、无法把外层页面跳转到钓鱼站、无法提交表单；它打开的弹窗同样处于沙箱中。浏览器直接打开 HTML 的 raw 链接（`Sec-Fetch-Dest: document`）会被 302 到展示页，上传的 HTML 只会在沙箱 iframe 里运行，连跳转自身标签页都做不到；不发送该头的老浏览器仍受 CSP 沙箱约束。raw 响应还带 `Permissions-Policy`，禁用摄像头、麦克风、定位、剪贴板、支付、USB 等浏览器能力。上传内容只作为静态文件存储和返回，服务器端从不执行。
-2. **可选的独立内容域名（最强隔离，推荐）**：设置 `VERVE_CONTENT_DOMAIN=usercontent.example.com`（同样解析到服务器）后，HTML/SVG 只从该域名提供，主域名请求会被重定向；该域名上只开放 `/share/<id>/raw`，管理后台和 API 一律 404。思路与 GitHub 的 `githubusercontent.com` 相同。
+2. **可选的独立内容域名（最强隔离，推荐）**：设置 `VERVE_CONTENT_DOMAIN=usercontent.example.com`（同样解析到服务器）后，HTML/SVG 只从该域名提供，主域名请求会被重定向；该域名上只开放 `/share/<id>/raw` 和 `/<用户名>/share/<id>/raw`，管理后台和 API 一律 404。思路与 GitHub 的 `githubusercontent.com` 相同。
 3. **Markdown 不渲染原始 HTML**：`<script>` 等标签被转义，`javascript:` 链接被丢弃；Markdown/文本/图片页面的 CSP 不允许任何脚本。
 4. **类型只看扩展名**，不信任客户端的 MIME；全站 `X-Content-Type-Options: nosniff`；SVG 以沙箱 + 禁脚本方式提供，页面中用 `<img>` 展示；未知类型强制 `Content-Disposition: attachment` 下载。
 5. **文件名清洗、ID 格式校验**，杜绝路径穿越；上传大小限制。
@@ -128,7 +138,7 @@ Claude Code：`claude mcp add verve -e VERVE_URL=https://share.example.com -e VE
 
 ## HTTP API
 
-所有 `/api` 请求需要 `Authorization: Bearer <token>`。
+所有 `/api` 请求需要 `Authorization: Bearer <token>`（管理员 Token 或用户 Token；用户 Token 只能操作自己的分享，访问别人的分享返回 404）。
 
 ```bash
 # 上传文件
@@ -149,8 +159,13 @@ curl -X PATCH -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/js
 | `PUT` | `/api/shares/:id` | 替换内容，链接不变；有效期不传则保持 |
 | `PATCH` | `/api/shares/:id` | 只改 `title` / `expires_in` / `expires_at`（`"never"` 为永久） |
 | `DELETE` | `/api/shares/:id` | 删除，链接立即失效 |
+| `GET` | `/api/me` | 当前 Token 身份：`{ admin, user }` |
+| `GET` | `/api/users` | 用户列表（仅管理员） |
+| `POST` | `/api/users` | 新建用户 `{ "name": "user001" }`，返回一次性 `token`（仅管理员） |
+| `POST` | `/api/users/:name/token` | 重置 Token，返回新 `token`（仅管理员） |
+| `DELETE` | `/api/users/:name` | 删除用户及其全部分享（仅管理员） |
 
-公开路由：`/share/:id`（展示页）、`/share/:id/raw`（原始内容）、`/healthz`。
+公开路由：`/share/:id`、`/<用户名>/share/:id`（展示页），后接 `/raw` 为原始内容，`/healthz`。
 
 ## 本地开发
 
